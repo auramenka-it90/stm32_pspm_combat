@@ -70,8 +70,15 @@ typedef struct __attribute__((packed)) {
           Kept in place so the Flash image layout stays backward-compatible. */
     uint8_t         reserved0;
 
-    /* 4. Reserved storage for future calibrations */
-    uint8_t         reserved[255];
+    /* 4. RS-485 transceiver routing (USART2 via FPGA MUX, MISC bit 3):
+     *    false = DD4 (factory default, matches FPGA reset state), true = DD5.
+     *    Applied to the FPGA only at boot (init_hardware step 9a).
+     *    Taken from the first byte of the legacy reserved[] array: old
+     *    factory images hold 0 here, so they load as DD4 (compatible). */
+    bool            uart_mux;
+
+    /* 5. Reserved storage for future calibrations */
+    uint8_t         reserved[254];
 
 } t_dev_cfg;
 
@@ -90,7 +97,8 @@ extern t_memory_cfg dev_cfg;
 
 bool	get_dev_cfg(void);     /* Boot load+validate; formats factory image on corruption */
 bool	get_dev_status(void);  /* One-shot boot result of get_dev_cfg() */
-bool	save_setting(void);    /* Validate live PLL cfg -> rewrite Sector 4 -> RDC_Init */
+bool	save_setting(void);    /* Validate live PLL cfg -> rewrite Sector 7 -> RDC_Init */
+bool	save_dev_cfg(void);    /* Commit dev_cfg as-is: refresh checksum + rewrite config sector */
 
 #ifdef __cplusplus
 }

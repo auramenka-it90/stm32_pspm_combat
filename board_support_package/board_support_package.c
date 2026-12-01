@@ -56,7 +56,7 @@ static float Read_Temperature_Enhanced(void);
 /**
  * @brief  Executes complete step-by-step master hardware initialization & POST.
  * @note   Execution order:
- *          1. Reads non-volatile configuration & passport from Flash Sector 4.
+ *          1. Reads non-volatile configuration & passport from Flash Sector 7.
  *          2. Initializes GPIO subsystem and DWT microsecond cycle counter.
  *          3. Releases SPI1 bus into Hi-Z mode for FPGA SPI Flash configuration.
  *          4. Pulses PROG_B (PB15) and polls DONE = 1 (PA1) with 1500 ms timeout.
@@ -75,7 +75,7 @@ static float Read_Temperature_Enhanced(void);
 uint32_t init_hardware(void) {
 	test_hardware_result = _B_TEST_HARDWARE_SUCCESS_;
 
-	// 1. Read non-volatile device configuration from Flash Sector 4
+	// 1. Read non-volatile device configuration from Flash Sector 7
 	if (!get_dev_cfg()) {
 		test_hardware_result |= _B_FAULT_CFG_;
 	}
@@ -116,6 +116,11 @@ uint32_t init_hardware(void) {
 
 						// 9. Hardware Phase Alignment: Switch Resolver Reference to Phase 2-3 (UON23)
 						FPGA_Debug_Set_Resolver_Phase(&hfpga_bridge, FPGA_RES_PHASE_UON23, 100);
+
+						// 9a. Route USART2 to the configured RS-485 transceiver (default DD4).
+						// Non-fatal: on SPI failure the FPGA keeps its reset default (DD4).
+						FPGA_Debug_Set_UART_Mux(&hfpga_bridge,
+						    dev_cfg.item.uart_mux ? FPGA_UART_PORT_DD5 : FPGA_UART_PORT_DD4, 100);
 
 						// 10. Initialize RDC mathematical core (Type-II PLL) from Flash configuration
 						RDC_Init(&g_rdc_math_cfg);

@@ -78,6 +78,7 @@ SIGNALS_BEGIN(DSPA_SIGNALS_NAME)
 /* ============================== [ CONFIG ] ============================== */
 		_STRING_R_ ("CONFIG", sCFG, &sDEV),
 			_BYTE_RW_  ("Apply & Save (1=Go)",      eAssist_rdc_apply_cmd,            &sCFG),
+			_BOOL_RW_  ("RS-485 mux (0=DD4 1=DD5)", dev_cfg.item.uart_mux,            &sCFG),
 			_FLOAT_RW_ ("RDC Carrier Freq [Hz]",    g_rdc_math_cfg.carrier_freq_hz,   &sCFG),
 			_FLOAT_RW_ ("RDC Loop Bandwidth [Hz]",  g_rdc_math_cfg.loop_bandwidth_hz, &sCFG),
 			_FLOAT_RW_ ("RDC Damping Ratio",        g_rdc_math_cfg.damping_ratio,     &sCFG),
@@ -199,6 +200,13 @@ void signal_change_handler(void *s) {
 		if (FPGA_Debug_Set_BIST_Enable(&hfpga_bridge, eAssist_fpga_bist_en, 100) != FPGA_OK) {
 			eAssist_fpga_bist_en = !eAssist_fpga_bist_en;
 		}
+	}
+
+	// RS-485 transceiver routing: the terminal write is only persisted here
+	// (false = DD4, true = DD5). The value is applied to FPGA MISC bit 3 at
+	// boot ONLY (init_hardware step 9a) - no dynamic switching at runtime.
+	if (s == (void *)&dev_cfg.item.uart_mux) {
+		(void)save_dev_cfg();
 	}
 
 	// Debug generator write guard: validate every field edit against the

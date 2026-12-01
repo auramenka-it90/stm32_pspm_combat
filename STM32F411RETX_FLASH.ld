@@ -42,10 +42,12 @@ _Min_Heap_Size = 0x4000; /* required amount of heap */
 _Min_Stack_Size = 0x2000; /* required amount of stack */
 
 /* Memories definition */
+/* FLASH limited to 384K (ends at 0x08060000): last 128K sector (sector 7)
+   is reserved for the non-volatile configuration image. */
 MEMORY
 {
-  RAM    (xrw)    : ORIGIN = 0x20000000,   LENGTH = 128K
-  FLASH    (rx)    : ORIGIN = 0x8000000,   LENGTH = 512K
+RAM    (xrw)    : ORIGIN = 0x20000000,   LENGTH = 128K
+FLASH    (rx)    : ORIGIN = 0x8000000,   LENGTH = 384K
 }
 
 /* Sections */

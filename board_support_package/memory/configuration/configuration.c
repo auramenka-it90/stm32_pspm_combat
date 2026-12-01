@@ -1,7 +1,7 @@
 /**
  ******************************************************************************
  * @file    configuration.c
- * @brief   Non-Volatile System Configuration Implementation (Sector 4).
+ * @brief   Non-Volatile System Configuration Implementation (Sector 7).
  *          Stores Passport, RDC Settings, and ADC Peak/RMS Configuration.
  *          Board: PSPM (DIAS.901.02.00.300).
  *          All comments in ASCII English.
@@ -11,7 +11,7 @@
 #include "configuration.h"
 #include <string.h>
 
-/* Global configuration instance (RAM image of Flash Sector 4) */
+/* Global configuration instance (RAM image of Flash Sector 7) */
 t_memory_cfg dev_cfg;
 static bool  dev_cfg_ready = false;
 
@@ -27,7 +27,7 @@ static bool		eeprom_memory_write_page(uint8_t *dst, uint32_t addr);
 /* ========================================================================= */
 
 /*
- * Load the config image from Flash Sector 4 and validate it (magic header +
+ * Load the config image from Flash Sector 7 and validate it (magic header +
  * 16-bit tail checksum, up to 5 retries with 5 ms delay). Unprogrammed or
  * corrupted storage is formatted in place with factory defaults. On both
  * paths the RDC PLL parameters are published into the live g_rdc_math_cfg.
@@ -66,12 +66,13 @@ bool get_dev_cfg(void) {
 		dev_cfg.item.rdc_cfg.max_speed_dps     = RDC_DEFAULT_MAX_SPEED_DPS;     // 1000.0 deg/s
 		dev_cfg.item.rdc_cfg.add_PI            = RDC_DEFAULT_ADD_PI;            // true (+180 deg)
 
-		/* 3. Legacy reserved0 byte stays 0 (memset above) */
+		/* 3. Legacy reserved0 byte and uart_mux default (DD4) stay 0 (memset above) */
+		dev_cfg.item.uart_mux = false; /* false = DD4: matches FPGA MISC reset state */
 
 		/* Apply defaults to active tracking loop */
 		g_rdc_math_cfg = dev_cfg.item.rdc_cfg;
 
-		/* 4. Calculate Checksum and write factory image to Flash Sector 4 */
+		/* 4. Calculate Checksum and write factory image to Flash Sector 7 */
 		dev_cfg.u16[CFG_SIZE / 2 - 1] = calc_sum(dev_cfg.u16, CFG_SIZE / 2 - 1);
 
 		result = eeprom_memory_erase(CFG_SECTOR);
@@ -93,7 +94,7 @@ bool get_dev_status(void) {
 /*
  * Commit the live g_rdc_math_cfg to non-volatile storage: invalid values are
  * rejected BEFORE any flash access (caller must roll back on false), then the
- * config is snapshotted into dev_cfg, checksum refreshed, Sector 4 rewritten
+ * config is snapshotted into dev_cfg, checksum refreshed, Sector 7 rewritten
  * and the PLL re-initialized with the new gains.
  * WARNING: flash erase/program run with IRQs disabled and fetch stalled for
  * ~0.5-1 s: 400 Hz loop and UART RX freeze. Bench use only, never mid-session.
@@ -118,6 +119,23 @@ bool save_setting(void) {
 	if (result) {
 		RDC_Init(&g_rdc_math_cfg);
 	}
+
+	return result;
+}
+
+/*
+ * Commit the current dev_cfg RAM image as-is: refresh the tail checksum and
+ * rewrite the config sector. Caller must update dev_cfg.item fields first.
+ * WARNING: same IRQ-off erase/program stall as save_setting() (~0.5-1 s),
+ * bench use only.
+ */
+bool save_dev_cfg(void) {
+	bool result;
+
+	dev_cfg.u16[CFG_SIZE / 2 - 1] = calc_sum(dev_cfg.u16, CFG_SIZE / 2 - 1);
+
+	result = eeprom_memory_erase(CFG_SECTOR);
+	result &= __eeprom_memory_write(dev_cfg.u8, CFG_START_ADDRESS);
 
 	return result;
 }
