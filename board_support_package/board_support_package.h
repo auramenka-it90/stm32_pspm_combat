@@ -32,7 +32,7 @@ extern "C" {
 /* 0: Standalone debug without bootloader (0x08000000, linker script STM32F411RETX_FLASH.ld)
  * 1: Run under Bootloader control (0x08020000, linker script STM32F411RETX_FLASH_BL.ld,
  *    set Script file in Properties -> MCU GCC Linker -> General to STM32F411RETX_FLASH_BL.ld) */
-#define APPLICATION_USE_BOOTLOADER      0
+#define APPLICATION_USE_BOOTLOADER      1
 
 
 /* ========================================================================= */

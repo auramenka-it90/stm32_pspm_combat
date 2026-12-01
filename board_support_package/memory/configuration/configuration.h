@@ -3,7 +3,9 @@
  * @file    configuration.h
  * @brief   Non-Volatile System Configuration Manager for PSPM.
  *          Stores Passport, RDC PLL Settings, and ADC Peak/RMS Scale Mask.
- *          Target MCU: STM32F411 (Sector 4: 0x08010000, 64 KB).
+ *          Target MCU: STM32F411 (Sector 7: 0x08060000, last 128 KB).
+ *          Sector 4 (0x08010000) is NOT usable: it lies inside the program
+ *          area and is destroyed by firmware flash writes (hardware-proven).
  *          Board: PSPM (DIAS.901.02.00.300).
  *          All comments in ASCII English.
  ******************************************************************************
@@ -20,11 +22,13 @@ extern "C" {
 #include "rdc.h"
 
 /* ========================================================================= */
-/*  FLASH MEMORY SETTINGS (Sector 4: 0x08010000 - 64 KB)                     */
+/*  FLASH MEMORY SETTINGS (Sector 7: 0x08060000 - last 128 KB)               */
+/*  Sector 7 is outside the 256 KB application window (sectors 5+6) and is   */
+/*  not touched by the bootloader or by ST-Link app-only programming.        */
 /* ========================================================================= */
 
-#define CFG_ADDRESS         0x08010000U  /* Base of internal Flash Sector 4 (64 KB) */
-#define CFG_SECTOR          FLASH_SECTOR_4
+#define CFG_ADDRESS         0x08060000U  /* Base of internal Flash Sector 7 (128 KB) */
+#define CFG_SECTOR          FLASH_SECTOR_7
 #define CFG_START_ADDRESS   CFG_ADDRESS
 
 /* NOTE: legacy "eeprom_*" driver names operate on this internal Flash region
