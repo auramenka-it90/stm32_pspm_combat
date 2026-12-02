@@ -49,6 +49,10 @@ extern "C" {
 #define FPGA_ST_ERR_12               0x0008U // Bit 3: Comparator 1-2 error (no UON period)
 #define FPGA_ST_ERR_23               0x0010U // Bit 4: Comparator 2-3 error (no UON period)
 #define FPGA_ST_ALL_MASK             0x001FU // All defined sticky flags
+// Bit 5 is NOT a sticky error: resolver telemetry BIST activity marker
+// (mirrors MISC bit 6). While set, resolver DMA words 0..8 are synthetic
+// (resolver_bist module) and RES_ERR/RES_OVR are masked to 0 by the FPGA.
+#define FPGA_ST_RES_BIST             0x0020U // Bit 5: Resolver telemetry = BIST synthetic data
 
 /* ========================================================================= */
 /*  2. MODULE 1: DEBUG & SYSTEM CONFIGURATION (ID = 1)                       */
@@ -59,13 +63,19 @@ extern "C" {
 #define REG_S_DEBUG_CONST_OFF        0x01U // [RO] Alive check validation constant (0xDEAD)
 #define REG_S_DEBUG_MISC_OFF         0x02U // [RW] System miscellaneous control register
 #define REG_S_DEBUG_TP_MUX_OFF       0x03U // [RW] Dynamic Testpoint Multiplexer routing
-// Offset 0x04 in RTL is a [WO] IPROG reconfiguration trigger. The design uses a
-// single FPGA image, so no firmware API for it exists by intent.
+#define REG_S_DEBUG_RBIAS_CTRL_OFF   0x04U // [RW] Resolver BIST: mode selector
+#define REG_S_DEBUG_RBIAS_SPEED_OFF  0x05U // [RW] Resolver BIST: sweep speed, 0.1 deg/s, signed
+#define REG_S_DEBUG_RBIAS_AMP_OFF    0x06U // [RW] Resolver BIST: HOLD offset / TRIANGLE limit, BAM16
+#define REG_S_DEBUG_RBIAS_READ_OFF   0x07U // [RO] Resolver BIST: current synthetic angle, BAM16
 
 #define ADDR_S_DEBUG_FEEDBACK        FPGA_S_ADDR(FPGA_S_DEV_DEBUG_ID, REG_S_DEBUG_FEEDBACK_OFF)
 #define ADDR_S_DEBUG_CONST           FPGA_S_ADDR(FPGA_S_DEV_DEBUG_ID, REG_S_DEBUG_CONST_OFF)
 #define ADDR_S_DEBUG_MISC            FPGA_S_ADDR(FPGA_S_DEV_DEBUG_ID, REG_S_DEBUG_MISC_OFF)
 #define ADDR_S_DEBUG_TP_MUX          FPGA_S_ADDR(FPGA_S_DEV_DEBUG_ID, REG_S_DEBUG_TP_MUX_OFF)
+#define ADDR_S_DEBUG_RBIAS_CTRL      FPGA_S_ADDR(FPGA_S_DEV_DEBUG_ID, REG_S_DEBUG_RBIAS_CTRL_OFF)
+#define ADDR_S_DEBUG_RBIAS_SPEED     FPGA_S_ADDR(FPGA_S_DEV_DEBUG_ID, REG_S_DEBUG_RBIAS_SPEED_OFF)
+#define ADDR_S_DEBUG_RBIAS_AMP       FPGA_S_ADDR(FPGA_S_DEV_DEBUG_ID, REG_S_DEBUG_RBIAS_AMP_OFF)
+#define ADDR_S_DEBUG_RBIAS_READ      FPGA_S_ADDR(FPGA_S_DEV_DEBUG_ID, REG_S_DEBUG_RBIAS_READ_OFF)
 
 #define FPGA_DEBUG_CONST_VAL         0xDEADU // Validation constant from Verilog
 #define FPGA_DEBUG_ECHO_TEST_VAL     0x55AAU // SPI Bus Integrity Checkerboard Test Pattern
@@ -90,7 +100,13 @@ extern "C" {
  *               0 = Use external physical comparator inputs (UON12, UON23)
  *               1 = Inject internal mathematical 400 Hz BIST waveforms
  *
- * Bits [15:6] : Reserved
+ * Bit 6       : Resolver Telemetry BIST (synthetic resolver frame) Enable
+ *               0 = Real resolver signal chain and DMA frame
+ *               1 = Resolver comparator muted, DMA words 0..8 replaced by
+ *                   resolver_bist synthetic frame (see RBIAS_* registers);
+ *                   status word bit 5 marks the substitution
+ *
+ * Bits [15:7] : Reserved
  */
 #define FPGA_MISC_LED_GREEN          0x0001U // Bit 0: VD35 (Green)
 #define FPGA_MISC_LED_YELLOW         0x0002U // Bit 1: VD36 (Yellow)
@@ -109,6 +125,10 @@ extern "C" {
 #define FPGA_MISC_BIST_EN_INT        0x0020U // Bit 5 = 1: BIST Generator active
 #define FPGA_MISC_BIST_EN_MASK       0x0020U
 
+#define FPGA_MISC_RES_BIST_DIS       0x0000U // Bit 6 = 0: Real resolver telemetry
+#define FPGA_MISC_RES_BIST_EN        0x0040U // Bit 6 = 1: Synthetic resolver frame
+#define FPGA_MISC_RES_BIST_MASK      0x0040U
+
 /**
  * REG_S_DEBUG_TP_MUX (0x03) Bit Definitions (5 bits per Testpoint):
  *
@@ -123,6 +143,30 @@ extern "C" {
 #define FPGA_TP_MUX_TP6_MASK         (0x1FU << FPGA_TP_MUX_TP6_SHIFT)
 #define FPGA_TP_MUX_TP7_SHIFT        10U
 #define FPGA_TP_MUX_TP7_MASK         (0x1FU << FPGA_TP_MUX_TP7_SHIFT)
+
+/**
+ * RBIAS_* (0x04..0x07) - Resolver Telemetry BIST Model (FPGA resolver_bist):
+ *
+ * 0x04 RBIAS_CTRL  [RW] Bits [2:0] angle model, others 0:
+ *      0 = HOLD      : angle pinned to RBIAS_AMP (BAM16 setpoint)
+ *      1 = CONST     : continuous rotation at RBIAS_SPEED
+ *      2 = TRIANGLE  : sweep between +/- RBIAS_AMP at RBIAS_SPEED
+ *      3 = STEP-SLIP : move RBIAS_SPEED 100 ms, pause 400 ms
+ * 0x05 RBIAS_SPEED [RW] int16, units of 0.1 deg/s, sign = direction
+ * 0x06 RBIAS_AMP   [RW] int16 BAM16: HOLD offset; TRIANGLE limit
+ *                      (use positive for TRIANGLE), 0x10000 = 360 deg
+ * 0x07 RBIAS_READ  [RO] current synthetic angle, BAM16 (0..65535 = 0..360 deg)
+ *
+ * Apply order on setup: RBIAS_SPEED, RBIAS_AMP, then RBIAS_CTRL (mode
+ * re-arms the model). Model runs on the internal 400 Hz generator edge;
+ * active only while MISC bit 6 is set. FPGA recomputes one frame every
+ * 2.5 ms; ROLL and PITCH words are always identical.
+ */
+#define FPGA_RBIAS_MODE_HOLD         0x0000U
+#define FPGA_RBIAS_MODE_CONST        0x0001U
+#define FPGA_RBIAS_MODE_TRIANGLE     0x0002U
+#define FPGA_RBIAS_MODE_STEP_SLIP    0x0003U
+#define FPGA_RBIAS_MODE_MASK         0x0007U
 
 /* ========================================================================= */
 /*  3. MODULE 2: INTERRUPT CONTROLLER (ID = 2)                               */
@@ -306,7 +350,9 @@ typedef struct __attribute__((packed)) {
     /* --- 6. Sticky Error Flags (Word 33 / 16 bits) --- */
     uint16_t status_word;        /* Word  33    : FPGA_ST_* sticky flags (ADC/RES self-clear by
                                 the DMA burst itself; ERR_12/ERR_23 persist until the CPU
-                                writes FPGA_COMP_CTRL_IRQ_ACK to ADDR_S_COMP_CTRL) */
+                                writes FPGA_COMP_CTRL_IRQ_ACK to ADDR_S_COMP_CTRL).
+                                Bit 5 (FPGA_ST_RES_BIST) is a marker, not an error:
+                                resolver words 0..8 are BIST synthetic data */
 } FpgaDmaTelemetryPacket_t;
 
 /**

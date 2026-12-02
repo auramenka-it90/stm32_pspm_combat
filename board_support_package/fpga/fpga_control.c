@@ -196,3 +196,79 @@ FPGA_Status_t FPGA_Debug_Set_TP_Mux(FPGA_HandleTypeDef *hbridge, uint8_t tp5_sig
 
     return FPGA_Write_Poll(hbridge, ADDR_S_DEBUG_TP_MUX, reg_val, timeout_ms);
 }
+
+/**
+ * @brief  Enables/Disables Resolver Telemetry BIST (synthetic resolver frame).
+ * @note   Target: Device ID 1, Reg 0x02, Bit 6 (0 = Real, 1 = Synthetic).
+ *         Status word bit 5 (FPGA_ST_RES_BIST) mirrors the flag in DMA bursts.
+ */
+FPGA_Status_t FPGA_Debug_Set_ResolverBist(FPGA_HandleTypeDef *hbridge, bool enable, uint32_t timeout_ms){
+    FPGA_Status_t status;
+    uint16_t reg_val = 0;
+
+    if(!hbridge) return FPGA_ERROR;
+
+    if(osMutexAcquire(hbridge->mutex_id, timeout_ms) != osOK){
+        return FPGA_BUSY;
+    }
+
+    status = FPGA_Read_Poll(hbridge, ADDR_S_DEBUG_MISC, &reg_val, timeout_ms);
+    if(status == FPGA_OK){
+        reg_val &= ~FPGA_MISC_RES_BIST_MASK;
+        if(enable){
+            reg_val |= FPGA_MISC_RES_BIST_EN;
+        }
+        status = FPGA_Write_Poll(hbridge, ADDR_S_DEBUG_MISC, reg_val, timeout_ms);
+    }
+
+    osMutexRelease(hbridge->mutex_id);
+    return status;
+}
+
+/**
+ * @brief  Loads resolver BIST angle model setpoints (speed, amplitude, mode).
+ * @note   Device ID 1, Regs 0x05/0x06/0x04. SPEED and AMP are staged first,
+ *         CTRL last: writing CTRL re-arms the FPGA model (direction/slip),
+ *         so the new setpoints must already be visible when it lands.
+ */
+FPGA_Status_t FPGA_Debug_ResBist_Setup(FPGA_HandleTypeDef *hbridge, FPGA_ResBist_Mode_t mode, int16_t speed, int16_t amp, uint32_t timeout_ms){
+    FPGA_Status_t status;
+
+    if(!hbridge) return FPGA_ERROR;
+    if((uint8_t)mode > FPGA_RBIAS_MODE_STEP_SLIP) return FPGA_ERROR;
+
+    if(osMutexAcquire(hbridge->mutex_id, timeout_ms) != osOK){
+        return FPGA_BUSY;
+    }
+
+    status = FPGA_Write_Poll(hbridge, ADDR_S_DEBUG_RBIAS_SPEED, (uint16_t)speed, timeout_ms);
+    if(status == FPGA_OK){
+        status = FPGA_Write_Poll(hbridge, ADDR_S_DEBUG_RBIAS_AMP, (uint16_t)amp, timeout_ms);
+    }
+    if(status == FPGA_OK){
+        status = FPGA_Write_Poll(hbridge, ADDR_S_DEBUG_RBIAS_CTRL, (uint16_t)mode & FPGA_RBIAS_MODE_MASK, timeout_ms);
+    }
+
+    osMutexRelease(hbridge->mutex_id);
+    return status;
+}
+
+/**
+ * @brief  Reads the live synthetic angle from the FPGA resolver BIST model.
+ * @note   Device ID 1, Reg 0x07 (RO), BAM16. Valid regardless of MISC bit 6
+ *         (the model always runs), so it can be checked before enabling.
+ */
+FPGA_Status_t FPGA_Debug_ResBist_GetAngle(FPGA_HandleTypeDef *hbridge, uint16_t *angle_bam16, uint32_t timeout_ms){
+    FPGA_Status_t status;
+
+    if(!hbridge || !angle_bam16) return FPGA_ERROR;
+
+    if(osMutexAcquire(hbridge->mutex_id, timeout_ms) != osOK){
+        return FPGA_BUSY;
+    }
+
+    status = FPGA_Read_Poll(hbridge, ADDR_S_DEBUG_RBIAS_READ, angle_bam16, timeout_ms);
+
+    osMutexRelease(hbridge->mutex_id);
+    return status;
+}

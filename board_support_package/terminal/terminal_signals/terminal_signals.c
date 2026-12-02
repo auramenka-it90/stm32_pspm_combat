@@ -3,7 +3,8 @@
  * @file    terminal_signals.c
  * @brief   DSPA (eAssist) Terminal Telemetry Signals Tree for PSPM System.
  *          Read-only telemetry + RDC PLL config subtree with Apply&Save +
- *          DAC debug waveform generator subtree (sDBG).
+ *          DAC debug waveform generator subtree (sDBG) + resolver telemetry
+ *          BIST control subtree (sRBIST).
  *          Target MCU: STM32F411 (FreeRTOS CMSIS-OS v2).
  *          All comments in ASCII English.
  ******************************************************************************
@@ -17,6 +18,7 @@
 #include "ic.h"
 #include "app_tasks.h"
 #include <stddef.h>
+#include <math.h>
 
 
 
@@ -29,6 +31,7 @@ static char *sADC   = "";
 static char *sBMP   = "";
 static char *sDEBUG = "";
 static char *sDBG   = "";
+static char *sRBIST = "";
 
 /* Command Selector for RDC PLL Config Apply (1=Validate+Save Flash+RDC_Init, self-clearing) */
 static uint8_t eAssist_rdc_apply_cmd = 0;
@@ -37,6 +40,41 @@ static uint8_t eAssist_rdc_apply_cmd = 0;
    the comparator inputs instead of the physical UON12/UON23 pins).
    Written through to the FPGA in signal_change_handler(). */
 static bool eAssist_fpga_bist_en = false;
+
+/* ========================================================================= */
+/*  RESOLVER TELEMETRY BIST (FPGA resolver_bist module, MISC bit[6])          */
+/*  Model setpoints kept in engineering units; the terminal converts them to */
+/*  FPGA raw words (0.1 deg/s int16, BAM16 int16) on every accepted write.   */
+/* ========================================================================= */
+typedef struct {
+    uint8_t mode;       /* FPGA_ResBist_Mode_t: 0 HOLD, 1 CONST, 2 TRI, 3 SLIP */
+    float   speed_dps;  /* Sweep speed [deg/s], signed (FPGA: units of 0.1 deg/s) */
+    float   amp_deg;    /* HOLD offset / TRIANGLE limit [deg] (FPGA: BAM16)      */
+} resbist_cfg_t;
+
+/* Static initializer = known-valid baseline for the rollback shadow below */
+static resbist_cfg_t g_resbist_cfg = {
+    .mode      = 0U,          /* FPGA_RESBIST_HOLD  */
+    .speed_dps = 0.0f,
+    .amp_deg   = 0.0f,
+};
+
+/* Enable mirror: DMA words 0..8 replaced by the FPGA synthetic frame */
+static bool eAssist_resbist_en = false;
+
+/* Readback of the live FPGA model angle (updated in the periodic refresh) */
+static uint16_t resbist_fpga_angle_bam = 0U;
+static float    resbist_fpga_angle_deg = 0.0f;
+
+/* Ground-truth substitution flag from DMA status word bit 5 (FPGA side).
+   Survives MCU reboots that the FPGA does not see, so it is the reliable
+   "the resolver telemetry is synthetic RIGHT NOW" indicator. */
+static bool     resbist_active_fpga = false;
+
+/* Engineering unit <-> FPGA raw converters (BAM16: 0x10000 = 360 deg) */
+#define RESBIST_DEG_TO_BAM16(deg)  ((int16_t)lroundf((deg) * (65536.0f / 360.0f)))
+#define RESBIST_DPS_TO_RAW(dps)    ((int16_t)lroundf((dps) * 10.0f))
+#define RESBIST_BAM16_TO_DEG(bam)  ((float)(bam) * (360.0f / 65536.0f))
 
 /* Formatted DMS angle strings (Degrees, Minutes, Seconds) */
 static char str_roll_dms[64]  = " 0° 00' 00\"";
@@ -66,6 +104,17 @@ static void int16_to_dms(int16_t bam_val, char *out_buf, size_t buf_size) {
 void terminal_update_dynamic_strings(void) {
     int16_to_dms(g_rdc_telemetry.roll_angle_bf, str_roll_dms, sizeof(str_roll_dms));
     int16_to_dms(g_rdc_telemetry.pitch_angle_bf, str_pitch_dms, sizeof(str_pitch_dms));
+
+    /* Resolver BIST: ground-truth substitution marker from the DMA status
+       word, plus FPGA model angle poll for on-screen cross-check against the
+       PLL result (only while the substitution is enabled; a failed read keeps
+       the last value, no terminal spam). */
+    resbist_active_fpga = ((g_fpga_status_word & FPGA_ST_RES_BIST) != 0U);
+    if (eAssist_resbist_en) {
+        if (FPGA_Debug_ResBist_GetAngle(&hfpga_bridge, &resbist_fpga_angle_bam, 100) == FPGA_OK) {
+            resbist_fpga_angle_deg = RESBIST_BAM16_TO_DEG(resbist_fpga_angle_bam);
+        }
+    }
 }
 
 /* ========================================================================= */
@@ -151,6 +200,15 @@ SIGNALS_BEGIN(DSPA_SIGNALS_NAME)
 				_FLOAT_RW_ ("Bias [-32768..32768]", g_app_dbg_gen.gen.offset,     &sDBG),
 				_BYTE_RW_  ("DAC ch [1..10]",       g_app_dbg_gen.dac_ch,         &sDBG),
 				_FLOAT_R_  ("Last value [code]",    g_app_dbg_gen.gen.value,      &sDBG),
+			/* --- RESOLVER TELEMETRY BIST (FPGA resolver_bist model) --- */
+			_STRING_R_ ("RESOLVER BIST", sRBIST, &sDEBUG),
+				_BOOL_R_   ("ACTIVE in FPGA (st bit5)", resbist_active_fpga,    &sRBIST),
+				_BOOL_RW_  ("Enable (frame subst.)",  eAssist_resbist_en,       &sRBIST),
+				_BYTE_RW_  ("Mode 0H/1C/2Tri/3Slip",  g_resbist_cfg.mode,       &sRBIST),
+				_FLOAT_RW_ ("Speed [deg/s +/-360]",   g_resbist_cfg.speed_dps,  &sRBIST),
+				_FLOAT_RW_ ("Hold off/Tri lim [deg]", g_resbist_cfg.amp_deg,    &sRBIST),
+				_U16_R_    ("FPGA model angle BAM",   resbist_fpga_angle_bam,   &sRBIST),
+				_FLOAT_R_  ("FPGA model angle [deg]", resbist_fpga_angle_deg,   &sRBIST),
 SIGNALS_END(DSPA_SIGNALS_NAME)
 
 /* ========================================================================= */
@@ -246,6 +304,65 @@ void signal_change_handler(void *s) {
 			dbg_shadow = g_app_dbg_gen; // Accept: remember current as baseline
 		} else {
 			g_app_dbg_gen = dbg_shadow; // Reject: restore last accepted values
+		}
+	}
+
+	// Resolver telemetry BIST setpoint write guard: validate the engineering
+	// unit edit (mode range, +/-360 deg/s, |amp| < 180 deg for BAM16 int16),
+	// push the whole raw set to the FPGA model and keep a shadow of the last
+	// successfully applied state. Any violation or SPI error snaps the whole
+	// subtree back, so the terminal always mirrors the real FPGA settings.
+	{
+		static resbist_cfg_t resbist_shadow = { 0U, 0.0f, 0.0f }; // mirrors static init baseline
+		char *rbase  = (char *)&g_resbist_cfg;
+		char *rwrite = (char *)s;
+
+		if (rwrite >= rbase && rwrite < rbase + (ptrdiff_t)sizeof(resbist_cfg_t)) {
+			bool r_ok = true;
+			if (rwrite == (char *)&g_resbist_cfg.mode) {
+				r_ok = (g_resbist_cfg.mode <= (uint8_t)FPGA_RESBIST_STEP_SLIP);
+			} else if (rwrite == (char *)&g_resbist_cfg.speed_dps) {
+				r_ok = (g_resbist_cfg.speed_dps >= -360.0f && g_resbist_cfg.speed_dps <= 360.0f);
+			} else { // amp_deg
+				r_ok = (g_resbist_cfg.amp_deg >= -180.0f && g_resbist_cfg.amp_deg < 180.0f);
+			}
+
+			if (r_ok) {
+				FPGA_Status_t rst_ = FPGA_Debug_ResBist_Setup(&hfpga_bridge,
+				                    (FPGA_ResBist_Mode_t)g_resbist_cfg.mode,
+				                    RESBIST_DPS_TO_RAW(g_resbist_cfg.speed_dps),
+				                    RESBIST_DEG_TO_BAM16(g_resbist_cfg.amp_deg), 100);
+				if (rst_ == FPGA_OK) {
+					resbist_shadow = g_resbist_cfg;
+				} else {
+					g_resbist_cfg = resbist_shadow; // FPGA rejected the write
+				}
+			} else {
+				g_resbist_cfg = resbist_shadow; // out of range: snap back
+			}
+		}
+	}
+
+	// Resolver telemetry BIST enable: stage the model setpoints first, then
+	// flip MISC bit[6]; any SPI failure rolls the mirror back so the terminal
+	// never claims a state the FPGA does not have.
+	if (s == &eAssist_resbist_en) {
+		if (eAssist_resbist_en) {
+			FPGA_Status_t st = FPGA_Debug_ResBist_Setup(&hfpga_bridge,
+			                    (FPGA_ResBist_Mode_t)g_resbist_cfg.mode,
+			                    RESBIST_DPS_TO_RAW(g_resbist_cfg.speed_dps),
+			                    RESBIST_DEG_TO_BAM16(g_resbist_cfg.amp_deg), 100);
+			if (st == FPGA_OK) {
+				st = FPGA_Debug_Set_ResolverBist(&hfpga_bridge, true, 100);
+			}
+			if (st != FPGA_OK) {
+				(void)FPGA_Debug_Set_ResolverBist(&hfpga_bridge, false, 100);
+			}
+			eAssist_resbist_en = (st == FPGA_OK);
+		} else {
+			if (FPGA_Debug_Set_ResolverBist(&hfpga_bridge, false, 100) != FPGA_OK) {
+				eAssist_resbist_en = true; // FPGA still substitutes: keep truth
+			}
 		}
 	}
 }

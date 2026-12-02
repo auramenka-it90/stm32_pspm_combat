@@ -31,6 +31,14 @@ typedef enum {
     FPGA_RES_PHASE_UON23 = 1  /* Phase 2-3 Comparator (120 deg shifted) */
 } FPGA_Resolver_Phase_t;
 
+/* Resolver Telemetry BIST Angle Model (REG_S_DEBUG_RBIAS_CTRL bits [2:0]) */
+typedef enum {
+    FPGA_RESBIST_HOLD      = 0, /* Angle pinned to the RBIAS_AMP setpoint          */
+    FPGA_RESBIST_CONST     = 1, /* Continuous rotation at RBIAS_SPEED              */
+    FPGA_RESBIST_TRIANGLE  = 2, /* Sweep between +/- RBIAS_AMP at RBIAS_SPEED      */
+    FPGA_RESBIST_STEP_SLIP = 3  /* Move 100 ms / pause 400 ms (jerky shaft profile)*/
+} FPGA_ResBist_Mode_t;
+
 /* ========================================================================= */
 /*  DEBUG & SYSTEM SUPERVISORY APIS (Device ID = 1)                          */
 /* ========================================================================= */
@@ -77,6 +85,32 @@ FPGA_Status_t FPGA_Debug_Set_BIST_Enable(FPGA_HandleTypeDef *hbridge, bool enabl
  * @param  tp7_sig: Signal index for TP7 (0..29)
  */
 FPGA_Status_t FPGA_Debug_Set_TP_Mux(FPGA_HandleTypeDef *hbridge, uint8_t tp5_sig, uint8_t tp6_sig, uint8_t tp7_sig, uint32_t timeout_ms);
+
+/**
+ * @brief  Enables/Disables Resolver Telemetry BIST: synthetic resolver DMA
+ *         frame replaces the real one, real comparator muted (MISC bit 6,
+ *         read-modify-write). Marker bit FPGA_ST_RES_BIST appears in the DMA
+ *         status word while active.
+ */
+FPGA_Status_t FPGA_Debug_Set_ResolverBist(FPGA_HandleTypeDef *hbridge, bool enable, uint32_t timeout_ms);
+
+/**
+ * @brief  Loads the resolver BIST angle model setpoints (thread-safe, one mutex).
+ * @note   Write order inside: SPEED, AMP, CTRL (mode last, it re-arms the
+ *         FPGA model). Call before enabling the BIST; values are ignored by
+ *         the FPGA while MISC bit 6 is clear.
+ * @param  mode        Angle model selector (FPGA_ResBist_Mode_t)
+ * @param  speed       Sweep speed in units of 0.1 deg/s, signed (int16)
+ * @param  amp         HOLD offset / TRIANGLE limit in BAM16 (int16,
+ *                     0x10000 = 360 deg; positive for TRIANGLE)
+ */
+FPGA_Status_t FPGA_Debug_ResBist_Setup(FPGA_HandleTypeDef *hbridge, FPGA_ResBist_Mode_t mode, int16_t speed, int16_t amp, uint32_t timeout_ms);
+
+/**
+ * @brief  Reads the current synthetic angle directly from the FPGA model.
+ * @param  angle_bam16 Out: model angle, BAM16 (0..65535 = 0..360 deg)
+ */
+FPGA_Status_t FPGA_Debug_ResBist_GetAngle(FPGA_HandleTypeDef *hbridge, uint16_t *angle_bam16, uint32_t timeout_ms);
 
 #ifdef __cplusplus
 }
