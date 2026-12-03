@@ -188,7 +188,9 @@ void RDC_Process(const FpgaDmaTelemetryPacket_t *raw_dma) {
     g_rdc_telemetry.is_valid = true;
 
     // 3. Process Roll Axis (AXIS_ROLL)
-    rdc_tracker_update(&trackers[AXIS_ROLL], (float)raw_dma->res_sin_roll, (float)raw_dma->res_cos_roll);
+    rdc_tracker_update(&trackers[AXIS_ROLL],
+                       (float)raw_dma->res_sin_roll / RDC_SIN_FRONTEND_GAIN,
+                       (float)raw_dma->res_cos_roll / RDC_COS_FRONTEND_GAIN);
     g_rdc_telemetry.roll_angle_rad = trackers[AXIS_ROLL].est_angle;
     g_rdc_telemetry.roll_angle_deg = RAD_TO_DEG(trackers[AXIS_ROLL].est_angle);
     g_rdc_telemetry.roll_speed_dps = RAD_TO_DEG(trackers[AXIS_ROLL].est_velocity);
@@ -201,7 +203,9 @@ void RDC_Process(const FpgaDmaTelemetryPacket_t *raw_dma) {
     }
 
     // 4. Process Pitch Axis (AXIS_PITCH)
-    rdc_tracker_update(&trackers[AXIS_PITCH], (float)raw_dma->res_sin_pitch, (float)raw_dma->res_cos_pitch);
+    rdc_tracker_update(&trackers[AXIS_PITCH],
+                       (float)raw_dma->res_sin_pitch / RDC_SIN_FRONTEND_GAIN,
+                       (float)raw_dma->res_cos_pitch / RDC_COS_FRONTEND_GAIN);
     g_rdc_telemetry.pitch_angle_rad = trackers[AXIS_PITCH].est_angle;
     g_rdc_telemetry.pitch_angle_deg = RAD_TO_DEG(trackers[AXIS_PITCH].est_angle);
     g_rdc_telemetry.pitch_speed_dps = RAD_TO_DEG(trackers[AXIS_PITCH].est_velocity);

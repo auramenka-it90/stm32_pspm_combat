@@ -42,6 +42,13 @@ extern "C" {
 #define RDC_MAX_SPEED_DPS               1000.0f /* Physical ceiling of the airborne resolver */
 
 /* Hardware Signal Quality Thresholds */
+/* Analog front-end op-amp branch gains (measured): the sin path delivers
+   3/4*A, the cos path 1/4*A of the true resolver amplitude A. Each branch
+   is divided by its own gain before the PLL, which restores both equal
+   branch gains and the true amplitude A, so the broken-cable threshold
+   below keeps its physical meaning unchanged. */
+#define RDC_SIN_FRONTEND_GAIN         0.75f
+#define RDC_COS_FRONTEND_GAIN         0.25f
 #define RDC_MIN_AMPLITUDE_THRESHOLD     10000.0f /* Broken cable detection threshold */
 
 /* Reference Carrier Frequency Watchdog Limits (100 kHz Sample Rate) */
