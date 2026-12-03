@@ -3,7 +3,7 @@
  * @file    bmp280.h
  * @brief   High-Precision Driver for Bosch BMP280 Pressure & Temperature Sensor.
  *          Target: SPI Master Mode (SPI3 @ 6.25 MHz, 8-bit, Mode 00).
- *          Dedicated SPI3 bus (SCK PB12/AF7, MISO PC11, MOSI PC12, CS PC10),
+ *          Dedicated SPI3 bus (SCK PB12/AF7 - F411 PB-remap, MISO PC11/AF6, MOSI PC12/AF6, CS PC10),
  *          independent from the FPGA SPI1 bus.
  *          Datasheet reference: BST-BMP280-DS001-10 (rev 1.13).
  *          All comments in English.

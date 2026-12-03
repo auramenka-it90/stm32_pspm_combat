@@ -45,6 +45,16 @@ Host_Stats_t       host_stats          = {0};
 volatile uint32_t  last_bc_packet_tick = 0;
 volatile bool      is_bc_link_error    = true;
 
+/* Raw last-packet snapshots (BC LINK terminal subtree, see host.h) */
+volatile uint8_t   uart_tx_last[PSPM_PACKET_SIZE] = {0};
+volatile bool      uart_tx_last_valid = false;
+volatile uint8_t   uart_rx_last[PSPM_PACKET_SIZE] = {0};
+volatile bool      uart_rx_last_valid = false;
+
+/* Decoded-field snapshots of the last sent / last validated packet */
+Pspm_To_Bc_Data_t pspm_tx_last;
+Bc_To_Pspm_Data_t bc_rx_last;
+
 /* 4-byte aligned static DMA buffers */
 static uint8_t host_rx_buf[HOST_RX_BUF_SIZE] __attribute__((aligned(4)));
 static uint8_t host_tx_buf[HOST_TX_BUF_SIZE] __attribute__((aligned(4)));
@@ -145,6 +155,12 @@ static void host_process_rx_byte(uint8_t rx_byte){
         case RX_STATE_VERIFY_XOR:
             packet_parsing_buf[31] = rx_byte;
 
+            // Terminal snapshot: publish every fully collected frame BEFORE
+            // checksum verdict, so corrupted on-air frames stay visible
+            // (uart_rx_last_valid updated right after the checks below).
+            memcpy((void*)uart_rx_last, packet_parsing_buf, PSPM_PACKET_SIZE);
+            uart_rx_last_valid = false;
+
             // 1. Verify CRC16 calculated over Bytes 0 to 28 (Total 29 Bytes)
             uint16_t expected_crc = compute_crc16(packet_parsing_buf, 29U);
             uint16_t received_crc = ((uint16_t)packet_parsing_buf[30] << 8) | packet_parsing_buf[29];
@@ -158,10 +174,12 @@ static void host_process_rx_byte(uint8_t rx_byte){
                     last_bc_packet_tick = osKernelGetTickCount();
                     is_bc_link_error    = false;
                     host_stats.rx_count++;
+                    uart_rx_last_valid  = true;
 
                     // 3. Extract 10 DAC setpoints from validated packet
                     Bc_To_Pspm_Data_t bc_data;
                     memcpy(&bc_data, &packet_parsing_buf[1], sizeof(Bc_To_Pspm_Data_t));
+                    memcpy(&bc_rx_last, &bc_data, sizeof(Bc_To_Pspm_Data_t));
 
                     FpgaDmaDacPacket_t dac_packet;
                     dac_packet.dac_val[0] = bc_data.asel_a;      // DAC 1: DUVN_AC
@@ -252,6 +270,12 @@ static bool host_uart_send_raw(const uint8_t *data, uint16_t len){
     }
 
     memcpy(host_tx_buf, data, len);
+
+    // Terminal snapshot of every transmitted frame (BC LINK subtree)
+    if(len == PSPM_PACKET_SIZE){
+        memcpy((void*)uart_tx_last, data, PSPM_PACKET_SIZE);
+        uart_tx_last_valid = true;
+    }
 
     if(HAL_UART_Transmit_DMA(host_ctx.huart, host_tx_buf, len) != HAL_OK){
         osSemaphoreRelease(host_ctx.tx_sem);
@@ -441,6 +465,7 @@ void host_send_pspm_packet(void){
     // 10. Start thread-safe non-blocking DMA transmission over USART2
     if(host_uart_send_raw((const uint8_t*)&packet, PSPM_PACKET_SIZE) == true){
         host_stats.tx_count++;
+        memcpy(&pspm_tx_last, &data, sizeof(Pspm_To_Bc_Data_t));
     }
 }
 

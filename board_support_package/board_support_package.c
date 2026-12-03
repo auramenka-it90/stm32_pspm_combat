@@ -152,6 +152,16 @@ uint32_t init_hardware(void) {
 						if (IC_FPGA_Configure(FPGA_IRQ_LINES_ALL_MASK, 0x0000U, true) != FPGA_OK) {
 							test_hardware_result |= _B_FAULT_FPGA_;
 						}
+						// 12d. Boot-edge kick: the IC latches pending events while
+						// sources are already enabled, so setting GIE drops
+						// irq_out_N LOW immediately, before the EXTI worker task is
+						// attached. The line would then stay LOW forever (edge
+						// detector needs a HIGH->LOW transition and the line never
+						// returns HIGH): zero interrupts until power cycle. Clear
+						// all latched events here - the line goes HIGH and the next
+						// real 400 Hz event creates a fresh falling edge with the
+						// worker alive.
+						(void)IC_FPGA_ClearPending(FPGA_IRQ_LINES_ALL_MASK);
 
 						// 13. Initialize Bosch BMP280 Sensor on dedicated SPI3 (PC10 = CS)
 						if (BMP280_Init(&hspi3, &pin_spi3_cso) != BMP280_OK) {

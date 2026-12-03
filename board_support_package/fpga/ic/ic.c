@@ -22,6 +22,7 @@ static FpgaDmaTelemetryPacket_t g_raw_telemetry    = {0};
 uint16_t                       g_fpga_status_word  = 0U;   /* Last sticky status image (Word 33) */
 static uint16_t                g_prev_status_word  = 0U;
 uint32_t                       g_fpga_st_evt[IC_ST_EVT_COUNT] = {0}; /* Rising-edge event counters */
+uint32_t                       g_fpga_tick_1k_count = 0U; /* 1 kHz heartbeat IRQ (IC line 2) count */
 
 static osThreadId_t            g_worker_task       = NULL;
 static uint32_t                g_event_flag        = IC_EVENT_FLAG_FPGA_IRQ;
@@ -29,7 +30,8 @@ static uint32_t                g_event_flag        = IC_EVENT_FLAG_FPGA_IRQ;
 static osMutexId_t             g_ic_mutex          = NULL;
 
 static volatile uint32_t       g_last_irq_tick     = 0;
-static volatile uint32_t       g_frame_counter     = 0;
+uint32_t                       g_fpga_frame_count  = 0; /* processed 400 Hz ref periods */
+int16_t                        g_dac_setpoints[FPGA_DMA_WRITE_WORDS]; /* last DAC packet written to FPGA */
 static volatile bool           g_is_400hz_valid    = false;
 static volatile bool           g_is_fpga_ok        = true;
 
@@ -70,7 +72,7 @@ bool IC_Init(FPGA_HandleTypeDef *hbridge, osThreadId_t worker_task, uint32_t eve
     g_hbridge        = hbridge;
     g_worker_task    = worker_task;
     g_event_flag     = (event_flag != 0) ? event_flag : IC_EVENT_FLAG_FPGA_IRQ;
-    g_frame_counter  = 0;
+    g_fpga_frame_count  = 0;
     g_last_irq_tick  = 0;
     g_is_400hz_valid = false;
     g_is_fpga_ok     = true;
@@ -140,6 +142,17 @@ bool IC_Process(uint32_t timeout_ms){
     //     never produces another falling edge (one IRQ per power cycle).
     //     Persistent freq-error stays a level high, so no new rising edge
     //     occurs until the fault recovers - no interrupt storm is possible.
+    //     The same masked-pending read decodes IRQ sources: bit 2 is the
+    //     1 kHz system heartbeat strobe from the FPGA clock module (pure
+    //     diagnostic tick, same pattern as the reference 06BY project).
+    {
+        uint16_t ic_pending = 0U;
+        if(IC_FPGA_GetPending(&ic_pending) == FPGA_OK){
+            if((ic_pending & FPGA_IRQ_LINE_TICK_1KHZ) != 0U){
+                g_fpga_tick_1k_count++;
+            }
+        }
+    }
     (void)IC_FPGA_ClearPending(FPGA_IRQ_LINES_ALL_MASK);
 
     // 3. Hardware Carrier Frequency Watchdog Check (375..425 Hz Corridor: 23529..26666 ticks)
@@ -169,7 +182,7 @@ bool IC_Process(uint32_t timeout_ms){
         g_fpga_status_word = sw;
     }
     g_raw_telemetry = local_rx;
-    g_frame_counter++;
+    g_fpga_frame_count++;
     osMutexRelease(g_ic_mutex);
 
     // 5. Release the comparator frequency-error sticky latch (CTRL B15
@@ -218,6 +231,9 @@ bool IC_GetRawTelemetry(FpgaDmaTelemetryPacket_t *dest){
  */
 FPGA_Status_t IC_WriteDacSetpoints(const FpgaDmaDacPacket_t *dac_data, uint32_t timeout_ms){
     if(!g_hbridge || !dac_data) return FPGA_ERROR;
+    // Mirror of the last packet committed to the FPGA DAC inputs (single
+    // choke point for BC traffic and the debug generator alike).
+    memcpy(g_dac_setpoints, dac_data->dac_val, sizeof(g_dac_setpoints));
     return FPGA_Write_DAC_DMA(g_hbridge, (const FpgaDmaDacPacket_t*)dac_data, timeout_ms);
 }
 
@@ -303,7 +319,7 @@ void IC_ResetStatusEvtCounts(void){
  * @retval 32-bit frame counter.
  */
 uint32_t IC_GetFrameCount(void){
-    return g_frame_counter;
+    return g_fpga_frame_count;
 }
 
 /* ========================================================================= */

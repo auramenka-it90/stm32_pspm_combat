@@ -118,6 +118,18 @@ extern Host_Stats_t      host_stats;
 extern volatile bool     is_bc_link_error;
 extern volatile uint32_t last_bc_packet_tick;
 
+/* Raw last-packet snapshots for the BC LINK terminal subtree:
+   TX - copied on every DMA transmission start;
+   RX - copied for every fully collected candidate frame at checksum-verify
+   time (uart_rx_last_valid marks CRC+XOR pass, so corrupted frames of bad
+   quality remain visible as valid=false). */
+extern volatile uint8_t  uart_tx_last[PSPM_PACKET_SIZE];
+extern volatile bool     uart_tx_last_valid;
+extern volatile uint8_t  uart_rx_last[PSPM_PACKET_SIZE];
+extern volatile bool     uart_rx_last_valid;
+extern Pspm_To_Bc_Data_t pspm_tx_last;   /* decoded fields of last sent packet */
+extern Bc_To_Pspm_Data_t bc_rx_last;     /* decoded fields of last validated RX */
+
 /* ========================================================================= */
 /*  PUBLIC API PROTOTYPES                                                    */
 /* ========================================================================= */

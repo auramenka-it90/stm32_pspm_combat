@@ -132,10 +132,14 @@ extern "C" {
 /**
  * REG_S_DEBUG_TP_MUX (0x03) Bit Definitions (5 bits per Testpoint):
  *
- * Bits [4:0]   : Signal selector for TP5 (Physical Pin 81)
- * Bits [9:5]   : Signal selector for TP6 (Physical Pin 80)
- * Bits [14:10] : Signal selector for TP7 (Physical Pin 79)
+ * Bits [4:0]   : Slot selector TP5 (0..31) - ADC group table
+ * Bits [9:5]   : Slot selector TP6 (0..31) - DAC + SPI/DMA + wr/rd strobes table
+ * Bits [14:10] : Slot selector TP7 (0..31) - IRQ + UART + system flags table
  * Bit  15      : Reserved
+ *
+ * TP8 is hard-wired to the 1 kHz heartbeat. Each TP has its own 32-slot
+ * table; the index -> signal mapping lives ONLY in pspm_main.v (search for
+ * tp5_signals/tp6_signals/tp7_signals) - do not duplicate it here.
  */
 #define FPGA_TP_MUX_TP5_SHIFT        0U
 #define FPGA_TP_MUX_TP5_MASK         (0x1FU << FPGA_TP_MUX_TP5_SHIFT)
@@ -185,7 +189,9 @@ extern "C" {
 
 #define FPGA_IRQ_LINE_ADC12_READY    0x0001U // Bit 0: 400 Hz Data Ready
 #define FPGA_IRQ_LINE_FREQ_ERR       0x0002U // Bit 1: Frequency Watchdog Error
-#define FPGA_IRQ_LINES_ALL_MASK      (FPGA_IRQ_LINE_ADC12_READY | FPGA_IRQ_LINE_FREQ_ERR)
+#define FPGA_IRQ_LINE_TICK_1KHZ      0x0004U // Bit 2: 1 kHz System Heartbeat
+#define FPGA_IRQ_LINES_ALL_MASK      (FPGA_IRQ_LINE_ADC12_READY | FPGA_IRQ_LINE_FREQ_ERR | \
+                                      FPGA_IRQ_LINE_TICK_1KHZ)
 
 #define FPGA_INT_CTRL_GIE_ENABLE     0x0001U // Bit 0: Global Interrupt Enable
 

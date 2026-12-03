@@ -3,7 +3,8 @@
  * @file    bmp280.c
  * @brief   Bosch BMP280 Driver Implementation with Internal Encapsulation.
  *          Target: SPI Master Mode (SPI3 @ 6.25 MHz, 8-bit, Mode 00).
- *          Dedicated SPI3 bus: SCK=PB12(AF7), MISO=PC11(AF6), MOSI=PC12(AF6),
+ *          Dedicated SPI3 bus: SCK=PB12(AF7, F411 PB-remap), MISO=PC11(AF6),
+ *          MOSI=PC12(AF6), CS=PC10 (GPIO).
  *          CS=PC10 (GPIO). Shares no resources with the FPGA SPI1 bus.
  *          Datasheet reference: BST-BMP280-DS001-10 (rev 1.13).
  *          All comments in English.

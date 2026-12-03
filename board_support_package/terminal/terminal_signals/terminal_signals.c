@@ -18,20 +18,36 @@
 #include "ic.h"
 #include "app_tasks.h"
 #include <stddef.h>
+#include <string.h>
 #include <math.h>
 
 
 
 /* Telemetry tree hierarchy node pointers */
 static char *sDEV   = "";
+static char *sFPGA  = "";
+static char *sBC    = "";
+static char *sBCTX  = "";
+static char *sBCRX  = "";
 static char *sCFG   = "";
 static char *sANALOG = "";
 static char *sRDC   = "";
 static char *sADC   = "";
+static char *sDACOUT = "";
 static char *sBMP   = "";
 static char *sDEBUG = "";
 static char *sDBG   = "";
 static char *sRBIST = "";
+static char *sTP    = "";
+
+/* FPGA testpoint mux selectors: each TP (5..7) has its own 32-slot table in
+   pspm_main.v (tp5_signals/tp6_signals/tp7_signals); TP8 is hard-wired to
+   the 1 kHz heartbeat. Mirrors of REG_S_DEBUG_TP_MUX, pushed together on any
+   edit. FPGA reset value = 0. */
+static uint8_t eAssist_tp5_sig = 0U;
+static uint8_t eAssist_tp6_sig = 0U;
+static uint8_t eAssist_tp7_sig = 0U;
+static char    str_tp8[] = "1 kHz tick (hard-wired, never switched)";
 
 /* Command Selector for RDC PLL Config Apply (1=Validate+Save Flash+RDC_Init, self-clearing) */
 static uint8_t eAssist_rdc_apply_cmd = 0;
@@ -66,11 +82,6 @@ static bool eAssist_resbist_en = false;
 static uint16_t resbist_fpga_angle_bam = 0U;
 static float    resbist_fpga_angle_deg = 0.0f;
 
-/* Ground-truth substitution flag from DMA status word bit 5 (FPGA side).
-   Survives MCU reboots that the FPGA does not see, so it is the reliable
-   "the resolver telemetry is synthetic RIGHT NOW" indicator. */
-static bool     resbist_active_fpga = false;
-
 /* Engineering unit <-> FPGA raw converters (BAM16: 0x10000 = 360 deg) */
 #define RESBIST_DEG_TO_BAM16(deg)  ((int16_t)lroundf((deg) * (65536.0f / 360.0f)))
 #define RESBIST_DPS_TO_RAW(dps)    ((int16_t)lroundf((dps) * 10.0f))
@@ -79,6 +90,22 @@ static bool     resbist_active_fpga = false;
 /* Formatted DMS angle strings (Degrees, Minutes, Seconds) */
 static char str_roll_dms[64]  = " 0° 00' 00\"";
 static char str_pitch_dms[64] = " 0° 00' 00\"";
+
+/* ------------------------------------------------------------------------- */
+/*  BC LINK raw packet display: last transmitted / received 32-byte frames   */
+/*  as one continuous 64-digit hex string each (DSPA has no array signals)   */
+/* ------------------------------------------------------------------------- */
+static char     str_uart_tx[65] = "";    /* UART TX frame, 64 hex digits     */
+static char     str_uart_rx[65] = "";    /* UART RX frame, 64 hex digits     */
+
+static void bc_packet_to_hex(const volatile uint8_t *src, char *out) {
+    uint8_t local[32];
+    memcpy(local, (const void *)src, sizeof(local));
+    for (uint8_t i = 0U; i < 32U; i++) {
+        snprintf(&out[i * 2U], 3U, "%02X", local[i]);
+    }
+    out[64] = '\0';
+}
 
 /* ========================================================================= */
 /*  HELPER: BAM16 TO DMS STRING CONVERSION (Zero-Jump Formatting)            */
@@ -105,16 +132,20 @@ void terminal_update_dynamic_strings(void) {
     int16_to_dms(g_rdc_telemetry.roll_angle_bf, str_roll_dms, sizeof(str_roll_dms));
     int16_to_dms(g_rdc_telemetry.pitch_angle_bf, str_pitch_dms, sizeof(str_pitch_dms));
 
-    /* Resolver BIST: ground-truth substitution marker from the DMA status
-       word, plus FPGA model angle poll for on-screen cross-check against the
-       PLL result (only while the substitution is enabled; a failed read keeps
-       the last value, no terminal spam). */
-    resbist_active_fpga = ((g_fpga_status_word & FPGA_ST_RES_BIST) != 0U);
+    /* Resolver BIST: FPGA model angle poll for on-screen cross-check against
+       the PLL result (only while the substitution is enabled; a failed read
+       keeps the last value, no terminal spam). */
     if (eAssist_resbist_en) {
         if (FPGA_Debug_ResBist_GetAngle(&hfpga_bridge, &resbist_fpga_angle_bam, 100) == FPGA_OK) {
             resbist_fpga_angle_deg = RESBIST_BAM16_TO_DEG(resbist_fpga_angle_bam);
         }
     }
+
+    /* BC LINK raw frames: refresh the hex strings and the RX verdict flag */
+    if (uart_tx_last_valid) {
+        bc_packet_to_hex(uart_tx_last, str_uart_tx);
+    }
+    bc_packet_to_hex(uart_rx_last, str_uart_rx);
 }
 
 /* ========================================================================= */
@@ -123,6 +154,61 @@ void terminal_update_dynamic_strings(void) {
 
 SIGNALS_BEGIN(DSPA_SIGNALS_NAME)
 	_STRING_R_  ("Primary Signal Processing Module(PSPM)-COMBAT-", sDEV, NULL),
+
+/* ===================== ROOT: BOARD HEALTH (as in MSB) =================== */
+		_U64_R_  ("Serial number",          dev_cfg.item.serial,  &sDEV),
+		_U32_R_  ("Test hardware (0=OK)",   test_hardware_result, &sDEV),
+		_FLOAT_R_("CPU temperature [°C]",    cpu_temperature,     &sDEV),
+		_FLOAT_R_("ADC VDDA [V]",           real_vref,            &sDEV),
+		_FLOAT_R_("Temp sensor [V]",        adc_voltage,          &sDEV),
+
+/* =============================== [ FPGA ] =============================== */
+		_STRING_R_ ("FPGA", sFPGA, &sDEV),
+			_U16_R_  ("FPGA status word",       g_fpga_status_word,    &sFPGA),
+			_U32_R_  ("FPGA Ref periods (400 Hz)", g_fpga_frame_count, &sFPGA),
+			_U32_R_  ("FPGA 1 kHz heartbeat",   g_fpga_tick_1k_count,  &sFPGA),
+			_U32_R_  ("FPGA ADC watchdog events",  g_fpga_st_evt[IC_ST_EVT_ADC_ERR], &sFPGA),
+			_U32_R_  ("FPGA Resolvers watchdog events",    g_fpga_st_evt[IC_ST_EVT_RES_ERR], &sFPGA),
+			_U32_R_  ("FPGA Resolvers overrun events",     g_fpga_st_evt[IC_ST_EVT_RES_OVR], &sFPGA),
+			_U32_R_  ("FPGA Comparators 1-2 freq err evt", g_fpga_st_evt[IC_ST_EVT_ERR_12],  &sFPGA),
+			_U32_R_  ("FPGA Comparators 2-3 freq err evt", g_fpga_st_evt[IC_ST_EVT_ERR_23],  &sFPGA),
+
+/* ========================= [ HOST LINK (BC<->PSPM) ] ===================== */
+		_STRING_R_ ("HOST LINK (BC<->PSPM)", sBC, &sDEV),
+			_U32_R_  ("Host TX packets",        host_stats.tx_count,   &sBC),
+			_U32_R_  ("Host RX packets",        host_stats.rx_count,   &sBC),
+			_U32_R_  ("Host RX CRC errors",     host_stats.rx_crc_err, &sBC),
+			_U32_R_  ("Host RX XOR errors",     host_stats.rx_xor_err, &sBC),
+			_U32_R_  ("Host RX overrun bytes (lost)", host_stats.rx_drop, &sBC),
+			_STRING_R_("HOST_UART_TX",          str_uart_tx,           &sBC),
+			_STRING_R_("HOST_UART_RX",          str_uart_rx,           &sBC),
+
+			_STRING_R_("TX (PSPM→BC)",         sBCTX,               &sBC),
+				_INT16_R_ ("Err elev",            pspm_tx_last.err_el,    &sBCTX),
+				_INT16_R_ ("Err elev x10",        pspm_tx_last.err_el_10, &sBCTX),
+				_INT16_R_ ("Err azim",            pspm_tx_last.err_az,    &sBCTX),
+				_INT16_R_ ("Err azim x10",        pspm_tx_last.err_az_10, &sBCTX),
+				_INT16_R_ ("W elev",              pspm_tx_last.w_el,      &sBCTX),
+				_INT16_R_ ("W azim",              pspm_tx_last.w_az,      &sBCTX),
+				_INT16_R_ ("Gun pos",             pspm_tx_last.gun_pos,   &sBCTX),
+				_INT16_R_ ("Roll",                pspm_tx_last.roll,      &sBCTX),
+				_INT16_R_ ("Pitch",               pspm_tx_last.pitch,     &sBCTX),
+				_INT16_R_ ("Tank speed",          pspm_tx_last.v_tank,    &sBCTX),
+				_INT16_R_ ("Wind speed",          pspm_tx_last.v_wind,    &sBCTX),
+				_INT16_R_ ("Cos fi",              pspm_tx_last.cos_fi,    &sBCTX),
+				_U16_R_  ("Press p_a",           pspm_tx_last.p_a,       &sBCTX),
+				_U8_R_   ("Status byte",         pspm_tx_last.status,    &sBCTX),
+			_STRING_R_("RX (BC→PSPM)",         sBCRX,               &sBC),
+				_INT16_R_ ("DAC1 DUVN AC",        bc_rx_last.asel_a,      &sBCRX),
+				_INT16_R_ ("DAC2 DUVN DC",        bc_rx_last.asel_d,      &sBCRX),
+				_INT16_R_ ("DAC3 DUGN AC",        bc_rx_last.asaz_a,      &sBCRX),
+				_INT16_R_ ("DAC4 DUGN DC",        bc_rx_last.asaz_d,      &sBCRX),
+				_INT16_R_ ("DAC5 Scale DUVN",     bc_rx_last.scale_asel,  &sBCRX),
+				_INT16_R_ ("DAC6 Scale DPT",      bc_rx_last.scale_gps,   &sBCRX),
+				_INT16_R_ ("DAC7 Adj0 alpha",     bc_rx_last.adj_0_alpha, &sBCRX),
+				_INT16_R_ ("DAC8 Scale DUGN",     bc_rx_last.scale_asaz,  &sBCRX),
+				_INT16_R_ ("DAC9 Scale DPL",      bc_rx_last.scale_hps,   &sBCRX),
+				_INT16_R_ ("DAC10 Adj0 beta",     bc_rx_last.adj_0_beta,  &sBCRX),
 
 /* ============================== [ CONFIG ] ============================== */
 		_STRING_R_ ("CONFIG", sCFG, &sDEV),
@@ -136,22 +222,8 @@ SIGNALS_BEGIN(DSPA_SIGNALS_NAME)
 
 /* ============================== [ ANALOG ] ============================== */
 		_STRING_R_ ("ANALOG", sANALOG, &sDEV),
-			/* --- RESOLVER (RDC TYPE-II PLL) --- */
-			_STRING_R_ ("Resolver", sRDC, &sANALOG),
-				_FLOAT_R_ ("Roll angle [deg]",         g_rdc_telemetry.roll_angle_deg,  &sRDC),
-				_FLOAT_R_ ("Pitch angle [deg]",        g_rdc_telemetry.pitch_angle_deg, &sRDC),
-				_FLOAT_R_ ("Roll speed [deg/s]",       g_rdc_telemetry.roll_speed_dps,  &sRDC),
-				_FLOAT_R_ ("Pitch speed [deg/s]",      g_rdc_telemetry.pitch_speed_dps, &sRDC),
-				_I16_R_   ("Roll BAM16",             g_rdc_telemetry.roll_angle_bf,   &sRDC),
-				_I16_R_   ("Pitch BAM16",            g_rdc_telemetry.pitch_angle_bf,  &sRDC),
-				_STRING_R_("Roll [DMS]",             str_roll_dms,                    &sRDC),
-				_STRING_R_("Pitch [DMS]",            str_pitch_dms,                   &sRDC),
-				_FLOAT_R_ ("Roll track error [rad]", g_rdc_telemetry.roll_error,      &sRDC),
-				_FLOAT_R_ ("Pitch track error [rad]",g_rdc_telemetry.pitch_error,     &sRDC),
-				_U16_R_   ("Sample count (400Hz)",   g_rdc_telemetry.samples_cnt,     &sRDC),
-				_BOOL_R_  ("Carrier 400Hz valid",    g_rdc_telemetry.is_valid,        &sRDC),
 			/* --- ADC SUBSYSTEM (GUN DATA) --- */
-			_STRING_R_ ("ADC (gun)", sADC, &sANALOG),
+			_STRING_R_ ("ADC", sADC, &sANALOG),
 				_FLOAT_R_("Err Elevation [arcmin]",    g_fpga_adc_telemetry.phys.err_el_arcmin,    &sADC),
 				_FLOAT_R_("Err Elevation x10 [arcmin]",g_fpga_adc_telemetry.phys.err_el_10_arcmin, &sADC),
 				_FLOAT_R_("Err Azimuth [arcmin]",      g_fpga_adc_telemetry.phys.err_az_arcmin,    &sADC),
@@ -163,6 +235,32 @@ SIGNALS_BEGIN(DSPA_SIGNALS_NAME)
 				_FLOAT_R_("Crosswind Speed [m/s]",     g_fpga_adc_telemetry.phys.v_wind_mps,       &sADC),
 				_FLOAT_R_("Turret Cosine (cos_fi)",    g_fpga_adc_telemetry.phys.cos_fi,           &sADC),
 				_BOOL_R_ ("ADC Data valid",            g_fpga_adc_telemetry.is_valid,              &sADC),
+			/* --- RESOLVER (RDC TYPE-II PLL) --- */
+			_STRING_R_ ("RDC", sRDC, &sANALOG),
+				_FLOAT_R_ ("Roll angle [deg]",         g_rdc_telemetry.roll_angle_deg,  &sRDC),
+				_FLOAT_R_ ("Pitch angle [deg]",        g_rdc_telemetry.pitch_angle_deg, &sRDC),
+				_FLOAT_R_ ("Roll speed [deg/s]",       g_rdc_telemetry.roll_speed_dps,  &sRDC),
+				_FLOAT_R_ ("Pitch speed [deg/s]",      g_rdc_telemetry.pitch_speed_dps, &sRDC),
+				_INT16_R_  ("Roll BAM16",             g_rdc_telemetry.roll_angle_bf,   &sRDC),
+				_INT16_R_  ("Pitch BAM16",            g_rdc_telemetry.pitch_angle_bf,  &sRDC),
+				_STRING_R_("Roll [DMS]",             str_roll_dms,                    &sRDC),
+				_STRING_R_("Pitch [DMS]",            str_pitch_dms,                   &sRDC),
+				_FLOAT_R_ ("Roll track error [rad]", g_rdc_telemetry.roll_error,      &sRDC),
+				_FLOAT_R_ ("Pitch track error [rad]",g_rdc_telemetry.pitch_error,     &sRDC),
+				_U16_R_   ("Sample count (400Hz)",   g_rdc_telemetry.samples_cnt,     &sRDC),
+				_BOOL_R_  ("Carrier 400Hz valid",    g_rdc_telemetry.is_valid,        &sRDC),
+			/* --- DAC OUTPUTS (last setpoints committed to the FPGA) --- */
+			_STRING_R_ ("DAC", sDACOUT, &sANALOG),
+				_INT16_R_ ("DAC1 DUVN AC",    g_dac_setpoints[0],  &sDACOUT),
+				_INT16_R_ ("DAC2 DUVN DC",    g_dac_setpoints[1],  &sDACOUT),
+				_INT16_R_ ("DAC3 DUGN AC",    g_dac_setpoints[2],  &sDACOUT),
+				_INT16_R_ ("DAC4 DUGN DC",    g_dac_setpoints[3],  &sDACOUT),
+				_INT16_R_ ("DAC5 Scale DUVN", g_dac_setpoints[4],  &sDACOUT),
+				_INT16_R_ ("DAC6 Scale DPT",  g_dac_setpoints[5],  &sDACOUT),
+				_INT16_R_ ("DAC7 Adj0 alpha", g_dac_setpoints[6],  &sDACOUT),
+				_INT16_R_ ("DAC8 Scale DUGN", g_dac_setpoints[7],  &sDACOUT),
+				_INT16_R_ ("DAC9 Scale DPL",  g_dac_setpoints[8],  &sDACOUT),
+				_INT16_R_ ("DAC10 Adj0 beta", g_dac_setpoints[9],  &sDACOUT),
 			/* --- BMP280 BAROMETRIC SENSOR --- */
 			_STRING_R_ ("BMP280", sBMP, &sANALOG),
 				_FLOAT_R_("Temperature [°C]",   g_bmp280_telemetry.temperature_c, &sBMP),
@@ -172,43 +270,33 @@ SIGNALS_BEGIN(DSPA_SIGNALS_NAME)
 				_BOOL_R_ ("Data valid",         g_bmp280_telemetry.is_valid,      &sBMP),
 				_BOOL_R_ ("Sensor present",     g_bmp280_present,                 &sBMP),
 
-/* ============================== [ DEBUG ] =============================== */
-		_STRING_R_ ("DEBUG", sDEBUG, &sDEV),
-			_U32_R_  ("Test hardware (0=OK)",   test_hardware_result,  &sDEBUG),
-			_U64_R_  ("Serial number",          dev_cfg.item.serial,   &sDEBUG),
-			_FLOAT_R_("CPU temperature [°C]",   cpu_temperature,       &sDEBUG),
-			_FLOAT_R_("ADC voltage [V]",        adc_voltage,           &sDEBUG),
-			_U32_RW_ ("PSPM 400Hz task counter",pspm_task_counter,     &sDEBUG),
-			_U32_R_  ("Host TX packets",        host_stats.tx_count,   &sDEBUG),
-			_U32_R_  ("Host RX packets",        host_stats.rx_count,   &sDEBUG),
-			_U32_R_  ("Host RX CRC errors",     host_stats.rx_crc_err, &sDEBUG),
-			_U32_R_  ("Host RX XOR errors",     host_stats.rx_xor_err, &sDEBUG),
-			_U32_R_  ("Host RX dropped bytes",  host_stats.rx_drop,    &sDEBUG),
-			_U16_R_  ("FPGA status word",       g_fpga_status_word,    &sDEBUG),
-			_U32_R_  ("ST evt ADC watchdog",    g_fpga_st_evt[IC_ST_EVT_ADC_ERR], &sDEBUG),
-			_U32_R_  ("ST evt RES watchdog",    g_fpga_st_evt[IC_ST_EVT_RES_ERR], &sDEBUG),
-			_U32_R_  ("ST evt RES overrun",     g_fpga_st_evt[IC_ST_EVT_RES_OVR], &sDEBUG),
-			_U32_R_  ("ST evt COMP 1-2",        g_fpga_st_evt[IC_ST_EVT_ERR_12],  &sDEBUG),
-			_U32_R_  ("ST evt COMP 2-3",        g_fpga_st_evt[IC_ST_EVT_ERR_23],  &sDEBUG),
-			_BOOL_RW_ ("Own gen instead of UON (on/off)", eAssist_fpga_bist_en,     &sDEBUG),
+/* ======================== [ Debug and Diagnostics ] ====================== */
+		_STRING_R_ ("Debug and Diagnostics", sDEBUG, &sDEV),
+			/* --- RESOLVER TELEMETRY BIST (synthetic shaft angle source) --- */
+			_STRING_R_ ("RESOLVER BIST", sRBIST, &sDEBUG),
+				_BOOL_RW_  ("Own gen instead of UON (auto)", eAssist_fpga_bist_en,  &sRBIST),
+				_BOOL_RW_  ("Replace resolver data by BIST (on/off)", eAssist_resbist_en, &sRBIST),
+				_BYTE_RW_  ("Mode (0=fixed, 1=continuous, 2=triangle, 3=step-slip)", g_resbist_cfg.mode, &sRBIST),
+				_FLOAT_RW_ ("Speed [deg/s] (for 1, 3)",   g_resbist_cfg.speed_dps,  &sRBIST),
+				_FLOAT_RW_ ("Fixed angle (0) / triangle amplitude +/- (2) [deg]", g_resbist_cfg.amp_deg, &sRBIST),
+				_U16_R_    ("FPGA model angle raw (65536 = 360 deg)", resbist_fpga_angle_bam, &sRBIST),
+				_FLOAT_R_  ("FPGA model angle [deg]", resbist_fpga_angle_deg,   &sRBIST),
+			_U32_R_  ("400Hz FreeRTOS task runs (CPU side)", pspm_task_counter, &sDEBUG),
+			/* --- FPGA DIAGNOSTIC TESTPOINTS (physical TP5..TP8 on board) --- */
+			_STRING_R_ ("Testpoints TP5..TP8", sTP, &sDEBUG),
+				_BYTE_RW_  ("TP5 signal index 0..31", eAssist_tp5_sig,       &sTP),
+				_BYTE_RW_  ("TP6 signal index 0..31", eAssist_tp6_sig,       &sTP),
+				_BYTE_RW_  ("TP7 signal index 0..31", eAssist_tp7_sig,       &sTP),
+				_STRING_R_ ("TP8 fixed",           str_tp8,                   &sTP),
 			/* --- DAC DEBUG WAVEFORM GENERATOR (1 ms task, see app_tasks.c) --- */
 			_STRING_R_ ("DAC debug gen", sDBG, &sDEBUG),
 				_BOOL_RW_  ("Mode (on/off)",        g_app_dbg_gen.mode,           &sDBG),
-				_BYTE_RW_  ("Form (0..6)",          g_app_dbg_gen.gen.waveform,   &sDBG),
+				_BYTE_RW_  ("Form (0=off 1=Sq 2=Sin 3=Saw 4=Tri 5=Const 6=Noise)", g_app_dbg_gen.gen.waveform, &sDBG),
 				_FLOAT_RW_ ("Freq [Hz 0.01..30]",   g_app_dbg_gen.gen.freq_hz,    &sDBG),
 				_FLOAT_RW_ ("Amplitude [0..32768]", g_app_dbg_gen.gen.amplitude,  &sDBG),
 				_FLOAT_RW_ ("Bias [-32768..32768]", g_app_dbg_gen.gen.offset,     &sDBG),
 				_BYTE_RW_  ("DAC ch [1..10]",       g_app_dbg_gen.dac_ch,         &sDBG),
 				_FLOAT_R_  ("Last value [code]",    g_app_dbg_gen.gen.value,      &sDBG),
-			/* --- RESOLVER TELEMETRY BIST (FPGA resolver_bist model) --- */
-			_STRING_R_ ("RESOLVER BIST", sRBIST, &sDEBUG),
-				_BOOL_R_   ("ACTIVE in FPGA (st bit5)", resbist_active_fpga,    &sRBIST),
-				_BOOL_RW_  ("Enable (frame subst.)",  eAssist_resbist_en,       &sRBIST),
-				_BYTE_RW_  ("Mode 0H/1C/2Tri/3Slip",  g_resbist_cfg.mode,       &sRBIST),
-				_FLOAT_RW_ ("Speed [deg/s +/-360]",   g_resbist_cfg.speed_dps,  &sRBIST),
-				_FLOAT_RW_ ("Hold off/Tri lim [deg]", g_resbist_cfg.amp_deg,    &sRBIST),
-				_U16_R_    ("FPGA model angle BAM",   resbist_fpga_angle_bam,   &sRBIST),
-				_FLOAT_R_  ("FPGA model angle [deg]", resbist_fpga_angle_deg,   &sRBIST),
 SIGNALS_END(DSPA_SIGNALS_NAME)
 
 /* ========================================================================= */
@@ -260,11 +348,37 @@ void signal_change_handler(void *s) {
 		}
 	}
 
+	// Testpoint mux: all three selectors share one FPGA register, so any
+	// edit pushes the whole set. Out-of-range or SPI failure snaps the whole
+	// group back to the last accepted values.
+	if (s == &eAssist_tp5_sig || s == &eAssist_tp6_sig	|| s == &eAssist_tp7_sig) {
+		static uint8_t tp5_ok = 0U, tp6_ok = 0U, tp7_ok = 0U; // FPGA reset value 0
+		bool tp_valid = (eAssist_tp5_sig <= 31U && eAssist_tp6_sig <= 31U &&
+		                 eAssist_tp7_sig <= 31U);
+		if (tp_valid && FPGA_Debug_Set_TP_Mux(&hfpga_bridge, eAssist_tp5_sig, eAssist_tp6_sig, eAssist_tp7_sig, 100) == FPGA_OK) {
+			tp5_ok = eAssist_tp5_sig;
+			tp6_ok = eAssist_tp6_sig;
+			tp7_ok = eAssist_tp7_sig;
+		} else {
+			eAssist_tp5_sig = tp5_ok;
+			eAssist_tp6_sig = tp6_ok;
+			eAssist_tp7_sig = tp7_ok;
+		}
+	}
+
 	// RS-485 transceiver routing: the terminal write is only persisted here
 	// (false = DD4, true = DD5). The value is applied to FPGA MISC bit 3 at
 	// boot ONLY (init_hardware step 9a) - no dynamic switching at runtime.
+	// Flash failure rolls the mirror back so it never claims an unsaved state.
 	if (s == (void *)&dev_cfg.item.uart_mux) {
-		(void)save_dev_cfg();
+		static uint8_t mux_saved_ok;
+		static bool    mux_seeded = false;
+		if (!mux_seeded) { mux_saved_ok = dev_cfg.item.uart_mux; mux_seeded = true; }
+		if (save_dev_cfg()) {
+			mux_saved_ok = dev_cfg.item.uart_mux;
+		} else {
+			dev_cfg.item.uart_mux = mux_saved_ok;
+		}
 	}
 
 	// Debug generator write guard: validate every field edit against the
@@ -359,6 +473,15 @@ void signal_change_handler(void *s) {
 				(void)FPGA_Debug_Set_ResolverBist(&hfpga_bridge, false, 100);
 			}
 			eAssist_resbist_en = (st == FPGA_OK);
+			// Auto-enable the internal 400 Hz source (MISC bit[5]): the DMA
+			// sequencer and IRQ are clocked from the muxed UON23 edge, so
+			// without real 400 Hz on the inputs the resolver BIST delivers
+			// nothing. Push unconditionally (idempotent RMW): the mirror may
+			// be stale true after an FPGA reload. Never auto-disabled.
+			if (eAssist_resbist_en) {
+				eAssist_fpga_bist_en =
+				    (FPGA_Debug_Set_BIST_Enable(&hfpga_bridge, true, 100) == FPGA_OK);
+			}
 		} else {
 			if (FPGA_Debug_Set_ResolverBist(&hfpga_bridge, false, 100) != FPGA_OK) {
 				eAssist_resbist_en = true; // FPGA still substitutes: keep truth
