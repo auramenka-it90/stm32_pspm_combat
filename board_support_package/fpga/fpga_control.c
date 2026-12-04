@@ -198,6 +198,17 @@ FPGA_Status_t FPGA_Debug_Set_TP_Mux(FPGA_HandleTypeDef *hbridge, uint8_t tp5_sig
 }
 
 /**
+ * @brief  Routes a 32-slot table entry to diagnostic test point TP8.
+ * @note   Target: Device ID 1, Reg 0x08, Bits [4:0]. Slot 0 = mux disabled,
+ *         TP8 outputs the 1 kHz reference square wave (reset default).
+ */
+FPGA_Status_t FPGA_Debug_Set_TP8_Mux(FPGA_HandleTypeDef *hbridge, uint8_t tp8_sig, uint32_t timeout_ms){
+    uint16_t reg_val = (((uint16_t)tp8_sig << FPGA_TP_MUX2_TP8_SHIFT) & FPGA_TP_MUX2_TP8_MASK);
+
+    return FPGA_Write_Poll(hbridge, ADDR_S_DEBUG_TP_MUX2, reg_val, timeout_ms);
+}
+
+/**
  * @brief  Enables/Disables Resolver Telemetry BIST (synthetic resolver frame).
  * @note   Target: Device ID 1, Reg 0x02, Bit 6 (0 = Real, 1 = Synthetic).
  *         Status word bit 5 (FPGA_ST_RES_BIST) mirrors the flag in DMA bursts.

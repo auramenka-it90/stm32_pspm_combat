@@ -40,14 +40,15 @@ static char *sDBG   = "";
 static char *sRBIST = "";
 static char *sTP    = "";
 
-/* FPGA testpoint mux selectors: each TP (5..7) has its own 32-slot table in
-   pspm_main.v (tp5_signals/tp6_signals/tp7_signals); TP8 is hard-wired to
-   the 100 Hz heartbeat. Mirrors of REG_S_DEBUG_TP_MUX, pushed together on any
-   edit. FPGA reset value = 0. */
+/* FPGA testpoint mux selectors: each TP (5..8) has its own 32-slot table in
+   pspm_main.v (tp5_signals..tp8_signals), full map in the FPGA README.
+   TP5..TP7 are mirrors of REG_S_DEBUG_TP_MUX, pushed together on any edit;
+   TP8 is REG_S_DEBUG_TP_MUX2, pushed alone. Slot 0 = off; on TP8 slot 0
+   also restores the 1 kHz reference (FPGA reset value = 0). */
 static uint8_t eAssist_tp5_sig = 0U;
 static uint8_t eAssist_tp6_sig = 0U;
 static uint8_t eAssist_tp7_sig = 0U;
-static char    str_tp8[] = "1 kHz tick (hard-wired, never switched)";
+static uint8_t eAssist_tp8_sig = 0U;
 
 /* Command Selector for RDC PLL Config Apply (1=Validate+Save Flash+RDC_Init, self-clearing) */
 static uint8_t eAssist_rdc_apply_cmd = 0;
@@ -284,10 +285,10 @@ SIGNALS_BEGIN(DSPA_SIGNALS_NAME)
 			_U32_R_  ("400Hz FreeRTOS task runs (CPU side)", pspm_task_counter, &sDEBUG),
 			/* --- FPGA DIAGNOSTIC TESTPOINTS (physical TP5..TP8 on board) --- */
 			_STRING_R_ ("Testpoints TP5..TP8", sTP, &sDEBUG),
-				_BYTE_RW_  ("TP5 signal index 0..31", eAssist_tp5_sig,       &sTP),
-				_BYTE_RW_  ("TP6 signal index 0..31", eAssist_tp6_sig,       &sTP),
-				_BYTE_RW_  ("TP7 signal index 0..31", eAssist_tp7_sig,       &sTP),
-				_STRING_R_ ("TP8 fixed",           str_tp8,                   &sTP),
+_BYTE_RW_  ("TP5 signal index 0..31", eAssist_tp5_sig,       &sTP),
+    _BYTE_RW_  ("TP6 signal index 0..31", eAssist_tp6_sig,       &sTP),
+    _BYTE_RW_  ("TP7 signal index 0..31", eAssist_tp7_sig,       &sTP),
+    _BYTE_RW_  ("TP8 signal index 0..31 (0=1kHz ref)", eAssist_tp8_sig, &sTP),
 			/* --- DAC DEBUG WAVEFORM GENERATOR (1 ms task, see app_tasks.c) --- */
 			_STRING_R_ ("DAC debug gen", sDBG, &sDEBUG),
 				_BOOL_RW_  ("Mode (on/off)",        g_app_dbg_gen.mode,           &sDBG),
@@ -363,6 +364,18 @@ void signal_change_handler(void *s) {
 			eAssist_tp5_sig = tp5_ok;
 			eAssist_tp6_sig = tp6_ok;
 			eAssist_tp7_sig = tp7_ok;
+		}
+	}
+
+	// TP8 lives in its own FPGA register (TP_MUX2), so it is pushed alone.
+	// Slot 0 means "mux off: 1 kHz reference" and is a legal value.
+	if (s == &eAssist_tp8_sig) {
+		static uint8_t tp8_ok = 0U; // FPGA reset value 0 (1 kHz reference)
+		if (eAssist_tp8_sig <= 31U &&
+		    FPGA_Debug_Set_TP8_Mux(&hfpga_bridge, eAssist_tp8_sig, 100) == FPGA_OK) {
+			tp8_ok = eAssist_tp8_sig;
+		} else {
+			eAssist_tp8_sig = tp8_ok;
 		}
 	}
 

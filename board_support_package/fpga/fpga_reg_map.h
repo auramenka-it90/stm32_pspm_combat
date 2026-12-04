@@ -67,6 +67,7 @@ extern "C" {
 #define REG_S_DEBUG_RBIAS_SPEED_OFF  0x05U // [RW] Resolver BIST: sweep speed, 0.1 deg/s, signed
 #define REG_S_DEBUG_RBIAS_AMP_OFF    0x06U // [RW] Resolver BIST: HOLD offset / TRIANGLE limit, BAM16
 #define REG_S_DEBUG_RBIAS_READ_OFF   0x07U // [RO] Resolver BIST: current synthetic angle, BAM16
+#define REG_S_DEBUG_TP_MUX2_OFF      0x08U // [RW] Testpoint TP8 multiplexer routing
 
 #define ADDR_S_DEBUG_FEEDBACK        FPGA_S_ADDR(FPGA_S_DEV_DEBUG_ID, REG_S_DEBUG_FEEDBACK_OFF)
 #define ADDR_S_DEBUG_CONST           FPGA_S_ADDR(FPGA_S_DEV_DEBUG_ID, REG_S_DEBUG_CONST_OFF)
@@ -76,6 +77,7 @@ extern "C" {
 #define ADDR_S_DEBUG_RBIAS_SPEED     FPGA_S_ADDR(FPGA_S_DEV_DEBUG_ID, REG_S_DEBUG_RBIAS_SPEED_OFF)
 #define ADDR_S_DEBUG_RBIAS_AMP       FPGA_S_ADDR(FPGA_S_DEV_DEBUG_ID, REG_S_DEBUG_RBIAS_AMP_OFF)
 #define ADDR_S_DEBUG_RBIAS_READ      FPGA_S_ADDR(FPGA_S_DEV_DEBUG_ID, REG_S_DEBUG_RBIAS_READ_OFF)
+#define ADDR_S_DEBUG_TP_MUX2         FPGA_S_ADDR(FPGA_S_DEV_DEBUG_ID, REG_S_DEBUG_TP_MUX2_OFF)
 
 #define FPGA_DEBUG_CONST_VAL         0xDEADU // Validation constant from Verilog
 #define FPGA_DEBUG_ECHO_TEST_VAL     0x55AAU // SPI Bus Integrity Checkerboard Test Pattern
@@ -137,9 +139,9 @@ extern "C" {
  * Bits [14:10] : Slot selector TP7 (0..31) - IRQ + UART + system flags table
  * Bit  15      : Reserved
  *
- * TP8 is hard-wired to the 1 kHz heartbeat. Each TP has its own 32-slot
- * table; the index -> signal mapping lives ONLY in pspm_main.v (search for
- * tp5_signals/tp6_signals/tp7_signals) - do not duplicate it here.
+ * Each TP has its own 32-slot table; the index -> signal mapping lives ONLY
+ * in pspm_main.v (search for tp5_signals/tp6_signals/tp7_signals) and is
+ * documented as a mirror in the FPGA README - do not duplicate it here.
  */
 #define FPGA_TP_MUX_TP5_SHIFT        0U
 #define FPGA_TP_MUX_TP5_MASK         (0x1FU << FPGA_TP_MUX_TP5_SHIFT)
@@ -147,6 +149,19 @@ extern "C" {
 #define FPGA_TP_MUX_TP6_MASK         (0x1FU << FPGA_TP_MUX_TP6_SHIFT)
 #define FPGA_TP_MUX_TP7_SHIFT        10U
 #define FPGA_TP_MUX_TP7_MASK         (0x1FU << FPGA_TP_MUX_TP7_SHIFT)
+
+/**
+ * REG_S_DEBUG_TP_MUX2 (0x08) Bit Definitions:
+ *
+ * Bits [4:0]   : Slot selector TP8 (0..31). Slot 0 disables the mux and
+ *                restores the 1 kHz reference square wave (power-on default,
+ *                register reset value is 0). Slots 1..12: SDOTB data, busy
+ *                mirrors, resolver BUSY, DAC CS/CLK/SDI mirrors (see FPGA
+ *                README TP8 table; RTL source: tp8_signals in pspm_main.v).
+ * Bits [15:5]  : Reserved
+ */
+#define FPGA_TP_MUX2_TP8_SHIFT       0U
+#define FPGA_TP_MUX2_TP8_MASK        (0x1FU << FPGA_TP_MUX2_TP8_SHIFT)
 
 /**
  * RBIAS_* (0x04..0x07) - Resolver Telemetry BIST Model (FPGA resolver_bist):
