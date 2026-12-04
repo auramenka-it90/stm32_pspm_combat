@@ -30,7 +30,6 @@ static SYS_Config_t SYS_Config;
 static bool         reset_request = false;
 
 static void  led_blink(bool fl_stay_here);
-static char* uint32_to_string(uint32_t n, char* buffer, size_t buffer_size);
 
 static bool  fl_stay_here = false;
 static int   handle;
@@ -178,11 +177,63 @@ static void sys_Reset(void) {
 }
 
 static char* sys_SelfTest(void) {
-    static char result[64];
-    char str[16];
-    uint32_to_string(test_hardware_result, str, sizeof(str));
-    snprintf(result, sizeof(result), "Self-diagnosis: Device status(0=ok): %s", str);
-    return result;
+	static char result[128];
+	static const struct {
+		uint32_t    bit;
+		const char *name;
+	} faults[] = {
+		{ _B_FAULT_OS_,        _B_FAULT_OS_STR_        },
+		{ _B_FAULT_PINS_,      _B_FAULT_PINS_STR_      },
+		{ _B_FAULT_TERMINAL_,  _B_FAULT_TERMINAL_STR_  },
+		{ _B_FAULT_CFG_,       _B_FAULT_CFG_STR_       },
+		{ _B_FAULT_BMP280_,    _B_FAULT_BMP280_STR_    },
+		{ _B_FAULT_FPGA_,      _B_FAULT_FPGA_STR_      },
+		{ _B_FAULT_HOST_UART_, _B_FAULT_HOST_UART_STR_ },
+	};
+	size_t used;
+	uint8_t i, b;
+	bool covered;
+
+	if (test_hardware_result == _B_TEST_HARDWARE_SUCCESS_) {
+		snprintf(result, sizeof(result), "Self-diagnosis: POST OK | mask=0x%08lX",
+		         (unsigned long)test_hardware_result);
+		return result;
+	}
+
+	used = (size_t)snprintf(result, sizeof(result), "Self-diagnosis: FAULTS:");
+	if (used >= sizeof(result)) {
+		return result;
+	}
+	for (i = 0U; i < (sizeof(faults) / sizeof(faults[0])); i++) {
+		if ((test_hardware_result & faults[i].bit) != 0U) {
+			int n = snprintf(result + used, sizeof(result) - used, " %s", faults[i].name);
+			if ((n > 0) && (used + (size_t)n < sizeof(result))) {
+				used += (size_t)n;
+			}
+		}
+	}
+	/* Bits without a name in the table: show them as bitN, never lose info */
+	for (b = 0U; b < 32U; b++) {
+		if ((test_hardware_result & (1UL << b)) == 0U) {
+			continue;
+		}
+		covered = false;
+		for (i = 0U; i < (sizeof(faults) / sizeof(faults[0])); i++) {
+			if (faults[i].bit == (1UL << b)) {
+				covered = true;
+				break;
+			}
+		}
+		if (!covered) {
+			int n = snprintf(result + used, sizeof(result) - used, " bit%u", b);
+			if ((n > 0) && (used + (size_t)n < sizeof(result))) {
+				used += (size_t)n;
+			}
+		}
+	}
+	snprintf(result + used, sizeof(result) - used, " | mask=0x%08lX",
+	         (unsigned long)test_hardware_result);
+	return result;
 }
 
 /* ========================================================================= */
@@ -210,33 +261,4 @@ static void led_blink(bool f) {
     if (delta >= _LED_PERIOD_) {
         tick_old = now;
     }
-}
-
-/**
- * @brief  Helper utility to convert uint32_t to string.
- */
-static char* uint32_to_string(uint32_t n, char *buffer, size_t buffer_size) {
-    if (buffer_size < 11) return NULL;
-
-    if (n == 0) {
-        buffer[0] = '0';
-        buffer[1] = '\0';
-        return buffer;
-    }
-
-    char temp[11];
-    int i = 0;
-
-    while (n > 0) {
-        temp[i++] = '0' + (n % 10);
-        n /= 10;
-    }
-
-    int j = 0;
-    while (i > 0) {
-        buffer[j++] = temp[--i];
-    }
-    buffer[j] = '\0';
-
-    return buffer;
 }

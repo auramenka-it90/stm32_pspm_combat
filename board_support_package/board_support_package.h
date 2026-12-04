@@ -89,6 +89,16 @@ extern float    real_vref;            /* Measured VDDA via VREFINT, V */
 #define _B_FAULT_FPGA_              B5  /* Spartan-6 boot / SPI communication fault */
 #define _B_FAULT_HOST_UART_         B6  /* BC UART2 communication fault */
 
+/* Human-readable names for the terminal "test" command. Keep the string
+   next to its bit: one place to edit when the bitmask changes. */
+#define _B_FAULT_OS_STR_            "OS"
+#define _B_FAULT_PINS_STR_          "PINS"
+#define _B_FAULT_TERMINAL_STR_      "TERMINAL"
+#define _B_FAULT_CFG_STR_           "CFG"
+#define _B_FAULT_BMP280_STR_        "BMP280(nonfatal)"
+#define _B_FAULT_FPGA_STR_          "FPGA"
+#define _B_FAULT_HOST_UART_STR_     "HOST_UART"
+
 /* Non-fatal POST faults: logged for diagnostics but MUST NOT stop the
    400 Hz real-time control loop. BMP280 (barometric) is auxiliary telemetry
    only: a dead sensor must never take the whole weapon system offline. */
