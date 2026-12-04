@@ -50,8 +50,8 @@ void          IC_AttachTask(osThreadId_t worker_task, uint32_t event_flag);
 extern uint16_t g_fpga_status_word;
 extern uint32_t g_fpga_st_evt[IC_ST_EVT_COUNT];
 
-/* 1 kHz heartbeat IRQ events (FPGA IC line 2) counted per processed frame */
-extern uint32_t g_fpga_tick_1k_count;
+/* 100 Hz heartbeat IRQ events (FPGA IC line 2) counted per processed frame */
+extern uint32_t g_fpga_tick_100hz_count;
 /* Successfully processed 400 Hz reference periods (IC_Process, same as IC_GetFrameCount) */
 extern uint32_t g_fpga_frame_count;
 extern int16_t  g_dac_setpoints[FPGA_DMA_WRITE_WORDS];

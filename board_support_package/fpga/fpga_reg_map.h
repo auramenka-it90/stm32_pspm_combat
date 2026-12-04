@@ -189,9 +189,9 @@ extern "C" {
 
 #define FPGA_IRQ_LINE_ADC12_READY    0x0001U // Bit 0: 400 Hz Data Ready
 #define FPGA_IRQ_LINE_FREQ_ERR       0x0002U // Bit 1: Frequency Watchdog Error
-#define FPGA_IRQ_LINE_TICK_1KHZ      0x0004U // Bit 2: 1 kHz System Heartbeat
+#define FPGA_IRQ_LINE_TICK_100HZ     0x0004U // Bit 2: 100 Hz System Heartbeat
 #define FPGA_IRQ_LINES_ALL_MASK      (FPGA_IRQ_LINE_ADC12_READY | FPGA_IRQ_LINE_FREQ_ERR | \
-                                      FPGA_IRQ_LINE_TICK_1KHZ)
+                                      FPGA_IRQ_LINE_TICK_100HZ)
 
 #define FPGA_INT_CTRL_GIE_ENABLE     0x0001U // Bit 0: Global Interrupt Enable
 

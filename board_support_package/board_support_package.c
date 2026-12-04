@@ -165,6 +165,9 @@ uint32_t init_hardware(void) {
 
 						// 13. Initialize Bosch BMP280 Sensor on dedicated SPI3 (PC10 = CS)
 						if (BMP280_Init(&hspi3, &pin_spi3_cso) != BMP280_OK) {
+							/* Empty footprint: latch absent-at-boot so the background
+							   task never touches SPI3 again. Non-fatal by design. */
+							BMP280_MarkAbsentAtBoot();
 							test_hardware_result |= _B_FAULT_BMP280_;
 						}
 

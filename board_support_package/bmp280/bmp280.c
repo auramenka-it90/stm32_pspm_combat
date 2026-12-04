@@ -34,6 +34,13 @@ bool                       g_bmp280_present   = false;
 static uint8_t             s_health_div  = 0;
 static uint8_t             s_retry_div   = 0;      /* auto-reinit cadence    */
 
+/* Board-init probe latch: when the very first ID probe (POST step) fails,
+   the chip is declared NOT POPULATED for the whole firmware life: the
+   background Process() stays completely silent - zero SPI3 traffic, no
+   retry hammering of an empty footprint. A chip that was present at boot
+   and disappears later keeps the once-per-second re-init watchdog. */
+static bool                s_absent_latched = false;
+
 /* Physical plausibility gates: a broken/flapping MISO still yields HAL_OK
    bursts, and the Bosch formula happily turns 0xFF garbage into absurd
    pressures (e.g. 1200 mmHg). Out-of-range frames are never published.
@@ -235,6 +242,11 @@ BMP280_Status_t BMP280_Process(void) {
     uint8_t raw_data[6];
     int32_t raw_press, raw_temp;
 
+    /* Not populated at board init: never touch SPI3 again (see latch). */
+    if (s_absent_latched) {
+        return BMP280_ERROR;
+    }
+
     if (!g_connected) {
         /* Auto-recovery: retry full bring-up once per second (handles
            hot-plug and re-powered sensor without an MCU reset). The 30 ms
@@ -297,6 +309,16 @@ BMP280_Status_t BMP280_Process(void) {
 /* true once BMP280_Init completed; means bring-up OK, NOT that data are fresh */
 bool BMP280_IsConnected(void) {
     return g_connected;
+}
+
+/* Board-init verdict API (called from POST once, before the RTOS task runs):
+   MarkAbsentAtBoot latches the "chip not populated" decision for good. */
+void BMP280_MarkAbsentAtBoot(void) {
+    s_absent_latched = true;
+}
+
+bool BMP280_IsAbsentAtBoot(void) {
+    return s_absent_latched;
 }
 
 /* Validity-gated snapshot, preferred API for the BC packet builder: copies

@@ -42,7 +42,7 @@ static char *sTP    = "";
 
 /* FPGA testpoint mux selectors: each TP (5..7) has its own 32-slot table in
    pspm_main.v (tp5_signals/tp6_signals/tp7_signals); TP8 is hard-wired to
-   the 1 kHz heartbeat. Mirrors of REG_S_DEBUG_TP_MUX, pushed together on any
+   the 100 Hz heartbeat. Mirrors of REG_S_DEBUG_TP_MUX, pushed together on any
    edit. FPGA reset value = 0. */
 static uint8_t eAssist_tp5_sig = 0U;
 static uint8_t eAssist_tp6_sig = 0U;
@@ -166,7 +166,7 @@ SIGNALS_BEGIN(DSPA_SIGNALS_NAME)
 		_STRING_R_ ("FPGA", sFPGA, &sDEV),
 			_U16_R_  ("FPGA status word",       g_fpga_status_word,    &sFPGA),
 			_U32_R_  ("FPGA Ref periods (400 Hz)", g_fpga_frame_count, &sFPGA),
-			_U32_R_  ("FPGA 1 kHz heartbeat",   g_fpga_tick_1k_count,  &sFPGA),
+			_U32_R_  ("FPGA 100 Hz heartbeat",  g_fpga_tick_100hz_count, &sFPGA),
 			_U32_R_  ("FPGA ADC watchdog events",  g_fpga_st_evt[IC_ST_EVT_ADC_ERR], &sFPGA),
 			_U32_R_  ("FPGA Resolvers watchdog events",    g_fpga_st_evt[IC_ST_EVT_RES_ERR], &sFPGA),
 			_U32_R_  ("FPGA Resolvers overrun events",     g_fpga_st_evt[IC_ST_EVT_RES_OVR], &sFPGA),

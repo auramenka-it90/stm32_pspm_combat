@@ -22,7 +22,7 @@ static FpgaDmaTelemetryPacket_t g_raw_telemetry    = {0};
 uint16_t                       g_fpga_status_word  = 0U;   /* Last sticky status image (Word 33) */
 static uint16_t                g_prev_status_word  = 0U;
 uint32_t                       g_fpga_st_evt[IC_ST_EVT_COUNT] = {0}; /* Rising-edge event counters */
-uint32_t                       g_fpga_tick_1k_count = 0U; /* 1 kHz heartbeat IRQ (IC line 2) count */
+uint32_t                       g_fpga_tick_100hz_count = 0U; /* 100 Hz heartbeat IRQ (IC line 2) count */
 
 static osThreadId_t            g_worker_task       = NULL;
 static uint32_t                g_event_flag        = IC_EVENT_FLAG_FPGA_IRQ;
@@ -104,7 +104,8 @@ void IC_AttachTask(osThreadId_t worker_task, uint32_t event_flag){
 
 /**
  * @brief  Executes one iteration of the 400 Hz synchronous real-time loop.
- * @note   1. Waits for EXTI10 notification flag.
+ * @note   1. Waits for EXTI10 notification flag, with a PENDING-register
+ *            poll fallback on timeout (lost-edge self-heal).
  *         2. Reads 34-word RAW telemetry burst via SPI1 DMA (NSS_D / PB2).
  *         3. Validates 400 Hz carrier frequency limits (375..425 Hz).
  *         4. Copies data thread-safely into internal telemetry buffer.
@@ -121,8 +122,25 @@ bool IC_Process(uint32_t timeout_ms){
     //    osThreadFlagsWait() returns a NEGATIVE osFlagsError* code on timeout
     //    or error; those bits could otherwise alias into g_event_flag and be
     //    mistaken for a real event, so reject any negative status first.
+    bool event = false;
     uint32_t flags = osThreadFlagsWait(g_event_flag, osFlagsWaitAny, timeout_ms);
-    if(((int32_t)flags < 0) || ((flags & g_event_flag) == 0U)){
+    if(((int32_t)flags >= 0) && ((flags & g_event_flag) != 0U)){
+        event = true;
+    } else {
+        // Self-heal poll (06BY idle re-poll pattern): the EXTI falling edge
+        // can be lost when irq_out_N is already LOW at worker start (events
+        // latch before the task attaches, the line stays LOW, no new edge).
+        // Re-reading the MASKED PENDING register every cycle, independent of
+        // the EXTI, dissolves any stale latch within one timeout period; the
+        // success path below performs the W1C for both entry routes.
+        uint16_t ic_pending = 0U;
+        if((IC_FPGA_GetPending(&ic_pending) == FPGA_OK) &&
+           ((ic_pending & FPGA_IRQ_LINES_ALL_MASK) != 0U)){
+            g_last_irq_tick = osKernelGetTickCount();
+            event = true;
+        }
+    }
+    if(!event){
         g_is_400hz_valid = false;
         return false;
     }
@@ -143,14 +161,14 @@ bool IC_Process(uint32_t timeout_ms){
     //     Persistent freq-error stays a level high, so no new rising edge
     //     occurs until the fault recovers - no interrupt storm is possible.
     //     The same masked-pending read decodes IRQ sources: bit 2 is the
-    //     1 kHz system heartbeat strobe from the FPGA clock module (pure
+    //     100 Hz system heartbeat strobe from the FPGA clock module (pure
     //     diagnostic tick, same pattern as the reference 06BY project).
     {
         uint16_t ic_pending = 0U;
         if(IC_FPGA_GetPending(&ic_pending) == FPGA_OK){
-            if((ic_pending & FPGA_IRQ_LINE_TICK_1KHZ) != 0U){
-                g_fpga_tick_1k_count++;
-            }
+        if((ic_pending & FPGA_IRQ_LINE_TICK_100HZ) != 0U){
+            g_fpga_tick_100hz_count++;
+        }
         }
     }
     (void)IC_FPGA_ClearPending(FPGA_IRQ_LINES_ALL_MASK);

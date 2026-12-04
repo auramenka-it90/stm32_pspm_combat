@@ -114,6 +114,13 @@ BMP280_Status_t BMP280_Init(SPI_HandleTypeDef *hspi, const Pin_Descriptor_t *cs_
 BMP280_Status_t BMP280_Process(void);
 bool            BMP280_IsConnected(void);
 
+/* Board-init probe latch: POST calls MarkAbsentAtBoot() when the first ID
+   probe fails (empty footprint) - Process() then stays silent forever.
+   A chip present at boot but lost later keeps the once-per-second watchdog
+   re-init until it returns. */
+void            BMP280_MarkAbsentAtBoot(void);
+bool            BMP280_IsAbsentAtBoot(void);
+
 /* Data accessors.
    BMP280_GetTelemetry is the validity-gated snapshot API: it returns false
    (and leaves *out_data untouched) when no fresh valid sample exists, so the
