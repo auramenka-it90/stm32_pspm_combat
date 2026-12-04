@@ -247,6 +247,38 @@ void ten(bool par) {
 /* ========================================================================= */
 
 /**
+ * @brief  One preemption-safe single conversion of an internal ADC channel.
+ * @param  channel ADC_CHANNEL_VREFINT or ADC_CHANNEL_TEMPSENSOR.
+ * @param  value   Conversion result (12 bit) when return != 0.
+ * @retval 0 = failure, 1 = valid sample.
+ * @note   ADC runs with ScanConvMode/ContinuousConvMode DISABLED (one rank):
+ *         Start triggers exactly one conversion, so the DR register always
+ *         belongs to THIS start - a scheduler preemption between Start and
+ *         Poll cannot mix up VREFINT and TEMP values anymore.
+ */
+static uint8_t ADC_Internal_Convert(uint32_t channel, uint16_t *value){
+	ADC_ChannelConfTypeDef s = {0};
+
+	s.Channel = channel;
+	s.Rank = 1U;
+	s.SamplingTime = ADC_SAMPLETIME_480CYCLES;
+
+	if(HAL_ADC_ConfigChannel(&hadc1, &s) != HAL_OK){
+		return 0U;
+	}
+	if(HAL_ADC_Start(&hadc1) != HAL_OK){
+		return 0U;
+	}
+	if(HAL_ADC_PollForConversion(&hadc1, TEMP_CONV_TIMEOUT_MS) != HAL_OK){
+		HAL_ADC_Stop(&hadc1);
+		return 0U;
+	}
+	*value = (uint16_t)HAL_ADC_GetValue(&hadc1);
+	HAL_ADC_Stop(&hadc1);
+	return 1U;
+}
+
+/**
  * @brief  Read die temperature using factory calibration and VREFINT.
  * @retval Temperature in deg C, or TEMP_ERROR_VALUE on hardware failure.
  */
@@ -256,6 +288,7 @@ static float Read_Temperature_Enhanced(void){
 	uint32_t vref_sum = 0, temp_sum = 0;
 	uint32_t vref_avg, temp_avg;
 	float v_c1, v_c2, temp;
+	uint16_t raw;
 	uint8_t good = 0U;
 	uint8_t ok = 1U;
 	uint8_t i;
@@ -265,7 +298,7 @@ static float Read_Temperature_Enhanced(void){
 	if(ts_ready == 0U){
 		if((ADC->CCR & ADC_CCR_TSVREFE) == 0U){
 			ADC->CCR |= ADC_CCR_TSVREFE;
-			HAL_Delay(2);
+			osDelay(2);
 		}
 		cal1 = *TEMPSENSOR_CAL1_ADDR;
 		cal2 = *TEMPSENSOR_CAL2_ADDR;
@@ -273,32 +306,27 @@ static float Read_Temperature_Enhanced(void){
 		ts_ready = 1U;
 	}
 
-	/* Sequencer: Rank1 = VREFINT, Rank2 = TEMP SENSOR, continuous scan */
-	if(HAL_ADC_Start(&hadc1) != HAL_OK){
-		ok = 0U;
-	}
-
-	/* Discard first pair (transient right after ADC start) */
-	if(ok && ((HAL_ADC_PollForConversion(&hadc1, TEMP_CONV_TIMEOUT_MS) != HAL_OK) ||
-	          (HAL_ADC_PollForConversion(&hadc1, TEMP_CONV_TIMEOUT_MS) != HAL_OK))){
+	/* One-shot conversions, channel reselected between runs (ADC idle at
+	   ConfigChannel time). Discard first pair (sensor/ADC startup transient) */
+	if(ok && ((ADC_Internal_Convert(ADC_CHANNEL_VREFINT, &raw) == 0U) ||
+	          (ADC_Internal_Convert(ADC_CHANNEL_TEMPSENSOR, &raw) == 0U))){
 		ok = 0U;
 	}
 
 	/* Average BOTH channels over TEMP_AVG_PAIRS pairs */
 	for(i = 0U; (ok != 0U) && (i < TEMP_AVG_PAIRS); i++){
-		if(HAL_ADC_PollForConversion(&hadc1, TEMP_CONV_TIMEOUT_MS) != HAL_OK){
+		if(ADC_Internal_Convert(ADC_CHANNEL_VREFINT, &raw) == 0U){
 			ok = 0U;
 			break;
 		}
-		vref_sum += HAL_ADC_GetValue(&hadc1);   /* Rank1 = VREFINT */
-		if(HAL_ADC_PollForConversion(&hadc1, TEMP_CONV_TIMEOUT_MS) != HAL_OK){
+		vref_sum += raw;
+		if(ADC_Internal_Convert(ADC_CHANNEL_TEMPSENSOR, &raw) == 0U){
 			ok = 0U;
 			break;
 		}
-		temp_sum += HAL_ADC_GetValue(&hadc1);   /* Rank2 = TEMP SENSOR */
+		temp_sum += raw;
 		good++;
 	}
-	HAL_ADC_Stop(&hadc1);
 
 	vref_avg = (good != 0U) ? (vref_sum / good) : 0U;
 	temp_avg = (good != 0U) ? (temp_sum / good) : 0U;
